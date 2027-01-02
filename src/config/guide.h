@@ -97,7 +97,7 @@ const GuideRow kGuide[] = {
     {kTopList, L"Browse", L"First image", nullptr, nullptr},
     {kTopList, L"Browse", L"Last image", nullptr, nullptr},
     {kTopList, L"Browse", L"Clear colour edit (XMP)", L"Clear the colour edit",
-     L"Takes the highlighted file's colour edit out of its XMP. Its pixels were never changed."},
+     L"Takes the highlighted file's colour edit out of its XMP. Its pixels were never changed. The original stays there; once more takes that out too."},
 
     {kTopZoom, L"Instance", L"Zoom in", nullptr, L"The wheel zooms at the pointer. A key goes to the next zoom level; held, it zooms smoothly.",
      L"Touchpad pinch"},
@@ -266,8 +266,12 @@ const GuideRow kGuide[] = {
     {kTopAdjust, L"Adjust", L"Save as colour preset ...", L"Save a colour preset", L"The colours of the image on screen, under a name you type."},
     {kTopAdjust, L"Instance", L"Without colour adjustments", L"Look at it without the adjustments",
      L"While the key is held. Let go, they are back; nothing of them changes."},
+    {kTopAdjust, L"Adjust", L"Original / none / current", L"The original, none, and back to yours",
+     L"The original is the adjustment the file came with, or the first one you kept in it. It stays in the XMP beside yours. The panels "
+     L"have the three as buttons and mark where the original stood."},
     {kTopAdjust, L"Adjust", L"Clear all colour adjustments", nullptr, nullptr},
-    {kTopAdjust, L"Adjust", L"Clear colour edit in the XMP", nullptr, L"The one kept in the file. Its pixels were never changed."},
+    {kTopAdjust, L"Adjust", L"Clear colour edit in the XMP", nullptr,
+     L"The one kept in the file. Its pixels were never changed. The original stays there; once more takes that out too."},
     {kTopAdjust, L"Adjust", L"Auto colour on open (colour FITS)", nullptr, L"The setting of that name, on or off."},
     {kTopAdjust, L"Controllers", L"Hue clockwise", nullptr, L"With the colour circle open. With the tone levels open it turns the curve."},
     {kTopAdjust, L"Controllers", L"Hue counter-clockwise", nullptr, nullptr},

@@ -302,6 +302,7 @@ public:
     void Clear() { undo_.clear(); redo_.clear(); }
     bool CanUndo() const { return !undo_.empty(); }
     bool CanRedo() const { return !redo_.empty(); }
+    const AdjustSet* Last() const { return undo_.empty() ? nullptr : &undo_.back(); }  // what Undo goes back to
 private:
     std::deque<AdjustSet> undo_, redo_;
 };

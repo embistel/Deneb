@@ -911,43 +911,85 @@ void Xmp::DropPixelFields()
     for (const char* name : {"PixelXDimension", "PixelYDimension"}) RemoveProp(rdf, kNsExif, name);
 }
 
-bool Xmp::Adjustment(AdjustSet& out) const
+namespace {
+// An adjustment from its fields (value: a field's text by its name, empty where there is none).
+AdjustSet AdjustFrom(const std::function<std::string(const char*)>& value)
 {
-    out = {};
-    pugi::xml_node rdf = FindRdf(*doc_);
-    if (!rdf) return false;
+    AdjustSet out;
     for (const AdjustField& f : kAdjustFields)
-        if (const std::string v = Get1(rdf, kNsDeneb, f.name); !v.empty())
+        if (const std::string v = value(f.name); !v.empty())
             out.base.*f.member = std::clamp(f.scale == 1 ? std::atoi(v.c_str()) : int(std::lround(std::atof(v.c_str()) * f.scale)), f.lo, f.hi);
     out.base.black = std::min(out.base.black, out.base.white - kLevelsGap);
     int old[4] = {};
     for (int i = 0; i < 4; ++i)
-        if (const std::string v = Get1(rdf, kNsDeneb, kOldAdjustFields[i]); !v.empty()) old[i] = std::clamp(std::atoi(v.c_str()), -100, 100);
+        if (const std::string v = value(kOldAdjustFields[i]); !v.empty()) old[i] = std::clamp(std::atoi(v.c_str()), -100, 100);
     if (!out.base.HasLevels()) {  // an earlier version's light, exposure and gamma (none beside levels of this one)
         LevelsFromLight(out.base, old[0], old[1]);
         LevelsFromExposure(out.base, old[2], old[3]);
     }
     for (uint32_t c = 0; c < kCurveCount; ++c)
-        if (const std::string v = Get1(rdf, kNsDeneb, kCurveNames[c]); !v.empty()) {
+        if (const std::string v = value(kCurveNames[c]); !v.empty()) {
             Curve curve;
             if (ParseCurve(Utf8ToWide(v), curve) && !curve.IsIdentity()) out.curves[c] = curve;
         }
+    return out;
+}
+// Its fields for put: each name with its text, empty where it says nothing.
+void AdjustTo(const AdjustSet& set, const std::function<void(const char*, const std::string&)>& put)
+{
+    for (const AdjustField& f : kAdjustFields) {
+        const int v = set.base.*f.member;
+        put(f.name, v == f.def ? std::string() : f.scale == 1 ? std::to_string(v) : Number(double(v) / f.scale, 4));
+    }
+    for (uint32_t c = 0; c < kCurveCount; ++c)
+        put(kCurveNames[c], set.curves[c].Empty() || set.curves[c].IsIdentity() ? std::string() : CurvePoints(set.curves[c]));
+}
+} // namespace
+
+bool Xmp::Adjustment(AdjustSet& out) const
+{
+    const pugi::xml_node rdf = FindRdf(*doc_);
+    out = rdf ? AdjustFrom([&](const char* name) { return Get1(rdf, kNsDeneb, name); }) : AdjustSet{};
     return !out.Empty();
+}
+
+bool Xmp::Original(AdjustSet& out) const
+{
+    const pugi::xml_node rdf = FindRdf(*doc_);
+    const Found f = rdf ? FindProp(rdf, kNsDeneb, "Original") : Found{};
+    const pugi::xml_node s = f.elem ? StructOf(f.elem) : pugi::xml_node();
+    out = s ? AdjustFrom([&](const char* name) { return Field(s, kNsDeneb, name); }) : AdjustSet{};
+    return !out.Empty();
+}
+
+void Xmp::SetOriginal(const AdjustSet& set)
+{
+    pugi::xml_node rdf = FindRdf(*doc_);
+    RemoveProp(rdf, kNsDeneb, "Original");
+    bool any = false;
+    AdjustTo(set, [&](const char*, const std::string& v) { any |= !v.empty(); });
+    if (!any) return;
+    pugi::xml_node d = FirstDesc(rdf);
+    const std::string p = PrefixFor(d, kNsDeneb, "deneb") + ":";
+    pugi::xml_node s = d.append_child((p + "Original").c_str());
+    s.append_attribute((RdfPrefix(rdf) + "parseType").c_str()) = "Resource";
+    AdjustTo(set, [&](const char* name, const std::string& v) {
+        if (!v.empty()) s.append_child((p + name).c_str()).text() = v.c_str();
+    });
+    AdjustSet now, original;  // (both read back: as they are written)
+    if (Adjustment(now) && Original(original) && now == original) RemoveProp(rdf, kNsDeneb, "Original");
 }
 
 void Xmp::SetAdjustment(const AdjustSet& set, bool cameraRaw)
 {
     pugi::xml_node rdf = FindRdf(*doc_);
-    for (const AdjustField& f : kAdjustFields) {
-        const int v = set.base.*f.member;
-        if (v != f.def) SetSimple(rdf, kNsDeneb, "deneb", f.name, f.scale == 1 ? std::to_string(v) : Number(double(v) / f.scale, 4));
-        else RemoveProp(rdf, kNsDeneb, f.name);
-    }
+    AdjustTo(set, [&](const char* name, const std::string& v) {
+        if (v.empty()) RemoveProp(rdf, kNsDeneb, name);
+        else SetSimple(rdf, kNsDeneb, "deneb", name, v);
+    });
     for (const char* name : kOldAdjustFields) RemoveProp(rdf, kNsDeneb, name);
-    for (uint32_t c = 0; c < kCurveCount; ++c) {
-        if (!set.curves[c].Empty() && !set.curves[c].IsIdentity()) SetSimple(rdf, kNsDeneb, "deneb", kCurveNames[c], CurvePoints(set.curves[c]));
-        else RemoveProp(rdf, kNsDeneb, kCurveNames[c]);
-    }
+    AdjustSet now, original;
+    if (Original(original) && Adjustment(now) && now == original) RemoveProp(rdf, kNsDeneb, "Original");
     AdjustSet whole = cameraRaw ? set : AdjustSet{};
     whole.rois.clear();  // the XMP keeps the whole image's
     WriteCameraRaw(rdf, whole);
@@ -987,6 +1029,8 @@ void Xmp::TakeOwnFields(const Xmp& from)
     AdjustSet set;
     from.Adjustment(set);
     SetAdjustment(set);
+    from.Original(set);
+    SetOriginal(set);
     if (const std::vector<XmpTag> tags = from.Tags(); tags != Tags()) {
         uint32_t w = 0, h = 0;
         if (!RegionDims(src, w, h)) RegionDims(rdf, w, h);
@@ -996,8 +1040,12 @@ void Xmp::TakeOwnFields(const Xmp& from)
 
 void Xmp::FillOwnFields(const Xmp& older)
 {
+    // (An original without an adjustment is one taken off, not one another program left out.)
     AdjustSet set;
-    if (!Adjustment(set) && older.Adjustment(set)) SetAdjustment(set);
+    if (!Adjustment(set) && !Original(set)) {
+        if (older.Adjustment(set)) SetAdjustment(set);
+        if (older.Original(set)) SetOriginal(set);
+    }
     if (Tags().empty())
         if (const std::vector<XmpTag> tags = older.Tags(); !tags.empty()) {
             uint32_t w = 0, h = 0;

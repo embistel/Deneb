@@ -98,9 +98,14 @@ public:
     // cameraRaw false (a CMYK picture: its curves and balance are of the inks' light, not R G B): Deneb's own fields
     // alone, and Camera Raw settings Deneb wrote before are taken out.
     void SetAdjustment(const AdjustSet& set, bool cameraRaw = true);
+    // The original: the adjustment kept here before the one there is now (deneb:Original, a structure of the same
+    // fields; no other program applies it), to go back to. The one there is now is none beside itself: an Original
+    // that says the same goes, here and in SetAdjustment. SetOriginal of an empty set: removed.
+    bool Original(AdjustSet& out) const;
+    void SetOriginal(const AdjustSet& set);
     // The Camera Raw settings are Deneb's own (written with the adjustment, unchanged since).
     bool DenebCameraRaw() const;
-    // Deneb's own fields (rating, label, the adjustment with its Camera Raw settings, the point tags) as from has
+    // Deneb's own fields (rating, label, the adjustment with its Camera Raw settings, the original, the point tags) as from has
     // them, the rest of this packet left as it is: what is written into a sidecar another program keeps too.
     void TakeOwnFields(const Xmp& from);
     // The adjustment and the point tags from older where this packet has none: a sidecar another program made

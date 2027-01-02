@@ -188,8 +188,13 @@ outline. `T` and the histogram under `C` use the selection too.
 - **Compare**: hold `` ` `` (the key left of `1`) to see the photo without its adjustments. Let go, and they are back.
 - **Undo**: each press in a panel is one step. `Ctrl+Z` undoes it and `Ctrl+Y` redoes it. `Esc` while you are still
   dragging takes that drag back.
+- **Go back to the original**: a photo that already had an adjustment in its XMP when you opened it keeps that one as its
+  *original*; for any other photo it is the first one you save with *Keep in the XMP*. Adjust and save as often as you like:
+  the original stays in the XMP beside the latest. The buttons **None**, **Original** and **Current** below each panel, or
+  ``Shift+` ``, switch between the three, and a thin line with a soft dark glow in the panel shows where the original stood
+  (on a slider, a small pointer above the line). `Ctrl+S` with the original on makes it the photo's adjustment again.
 - **Start again**: `Ctrl+R` (Adjust > Clear all colour adjustments) clears every adjustment of the photo, its curves and regions
-  included. `Ctrl+Z` brings them back.
+  included. `Ctrl+Z` brings them back. The original in the XMP stays there, also when you save.
 - **The same look on other photos**: `E` puts your last edit on the photo on screen. To keep an edit for later, press
   `Ctrl+Shift+E` (Adjust > Colour presets > Save as colour preset ...) and give it a name; `Shift+E` and its number
   put it on another photo ([what a preset holds](keys.md#colour-presets)). For many photos at once, select them in the

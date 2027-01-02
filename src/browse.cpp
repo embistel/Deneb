@@ -858,8 +858,7 @@ void App::BrowseCommit()
     if (!XmpWritable(file)) return;
     FileXmp& fx = XmpFor(file);
     if (SameColour(fx.kept, form)) return;
-    fx.xmp.SetAdjustment(form);
-    fx.Refresh();
+    fx.Keep(form);
     StoreXmp(file);
     Toast(form.Empty() ? L"Colour edit taken out of the XMP of " + name
                        : L"Colour edit kept in the XMP of " + name + L"  ·  " + ColourSummary(form), 1600);
@@ -1063,26 +1062,34 @@ void App::ClearXmpColor()
     const std::wstring file = browse_.on || !image_ ? currentPath_ : ShownFile(), name = FileNameOf(file);
     if (!XmpWritable(file)) return;
     bool any = false;
+    FileXmp& fx = XmpFor(file);
     // The session's adjustment of the file (its first page): one undo step.
     if (FileAdjust* fa = AdjustOf(file); fa && !fa->set.Empty()) {
         const AdjustSet before = fa->set;
+        if (!SameColour(before, fx.original)) fa->own = before;
         fa->set = AdjustSet{};
         fa->history.Record(before, fa->set);
         cropWasLast_ = false;
         any = true;
     }
-    FileXmp& fx = XmpFor(file);
     if (!fx.kept.Empty()) {
-        fx.xmp.SetAdjustment({});
-        fx.Refresh();
+        fx.Keep({});
         StoreXmp(file);
         any = true;
+    }
+    // The original stays in the file to go back to; cleared once more, with nothing else left, it goes too.
+    const bool originalGone = !any && !fx.original.Empty();
+    if (originalGone) {
+        fx.original = {};
+        fx.Keep({});
+        StoreXmp(file);
     }
     if (browse_.snapValid && !_wcsicmp(SourceFile(browse_.snapPath).c_str(), file.c_str())) {
         const FileAdjust* fa = AdjustOf(browse_.snapPath);
         browse_.snap = fa ? fa->set : AdjustSet{};  // nothing left for the list to keep
     }
-    Toast(any ? L"Colour edit cleared: " + name + L" (its XMP too)" : L"No colour edit on " + name, 1400);
+    if (any && !fx.original.Empty()) Toast(L"Colour edit cleared: " + name + L"  ·  the original stays in its XMP (clear once more: that too)", 2600);
+    else Toast(any ? L"Colour edit cleared: " + name + L" (its XMP too)" : originalGone ? L"The original taken out of the XMP of " + name : L"No colour edit on " + name, 1400);
     Invalidate();
 }
 
@@ -1657,6 +1664,7 @@ void App::RunBatch(Batch& b)
                     ApplyAdjust(*img, set);
                 }
                 if (touch) xmp.SetAdjustment(b.bake ? AdjustSet{} : set, !img->IsCmyk());
+                if (b.bake || looks) xmp.SetOriginal({});  // (of the pixels as they were)
                 if (hasXmp)  // other programs' areas: the file is written upright
                     xmp.AreasAsShown(img->orientation != 1 ? img->orientation : img->storedTurn, img->width, img->height);
                 ImagePtr sized = img;

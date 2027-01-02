@@ -322,6 +322,7 @@ void App::DrawClassic()
     const bool cmyk = image_->IsCmyk();
     const int top = LevelsTop();
     const bool usable = ToolUsable(tool_, false);
+    const AdjustSet was = MarkedOriginal();
     Hud::SlidersView v;
     v.labelLeft = l.labelLeft;
     v.trackLeft = l.trackLeft;
@@ -336,6 +337,8 @@ void App::DrawClassic()
         r.y = l.rowTop[i] + l.rowH * 0.5f;
         r.at = float(PlaceOf(a, i, cmyk, top) / End(i));
         r.zero = float(ZeroOf(i, top) / End(i));
+        r.marked = !was.Empty() && ValueOf(was.base, i, cmyk) != r.value;  // where the original has another
+        r.was = float(PlaceOf(was.base, i, cmyk, top) / End(i));
         // The balance's lines go from the colour a slider takes away (or its ink's light) to the one it adds.
         r.ink = i >= kRed && i <= kBlue ? (cmyk ? Hud::SliderInk::Cyan : Hud::SliderInk::Red) : i == kHue ? Hud::SliderInk::Hue
                 : i == kSaturation ? Hud::SliderInk::Saturation : Hud::SliderInk::Plain;

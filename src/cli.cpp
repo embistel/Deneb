@@ -1424,9 +1424,9 @@ int wmain(int argc, wchar_t** argv)
         // adjustment; --packet prints it all. Options that change it write it back: --rating=N (0 none, -1
         // rejected), --label=NAME (Red, Yellow, Green, Blue, Purple; empty: none), --tag=x,y[,label] and
         // --rect=x,y,w,h[,label] (normalised, x, y a rectangle's centre; repeated), --clear-tags, --brightness=N ... --saturation=N, --curve=x,y;x,y (also --curve-red / -green /
-        // -blue / -black, a CMYK picture's K), --clear-adjust. The sidecars there are listed, the newest (the one read) first.
+        // -blue / -black, a CMYK picture's K), --clear-adjust, --clear-original (the one kept beside it). The sidecars there are listed, the newest (the one read) first.
         // --areas: other programs' areas (faces) too, on the image as shown.
-        bool write = false, packet = false, areas = false, clearTags = false, clearAdjust = false, setLabel = false;
+        bool write = false, packet = false, areas = false, clearTags = false, clearAdjust = false, clearOriginal = false, setLabel = false;
         int rating = INT32_MIN;
         std::wstring label;
         std::vector<XmpTag> addTags;
@@ -1451,6 +1451,7 @@ int wmain(int argc, wchar_t** argv)
             else if (key == L"label") { label = val; setLabel = write = true; }
             else if (key == L"clear-tags") { clearTags = write = true; }
             else if (key == L"clear-adjust") { clearAdjust = write = true; }
+            else if (key == L"clear-original") { clearOriginal = write = true; }
             else if (key == L"tag" || key == L"rect") {
                 XmpTag t;
                 size_t at = 0;
@@ -1490,6 +1491,7 @@ int wmain(int argc, wchar_t** argv)
                     if (const ImagePtr img = DecodeFile(path, err)) { w = img->width; h = img->height; }
                     x.SetTags(tags, w, h);
                 }
+                if (clearOriginal) x.SetOriginal({});
                 if (clearAdjust) x.SetAdjustment({});
                 else if (setAdjust) x.SetAdjustment(adjust);
                 std::string err;
@@ -1518,9 +1520,10 @@ int wmain(int argc, wchar_t** argv)
                     for (const XmpArea& a : x.Areas(img->orientation != 1 ? img->orientation : img->storedTurn, img->width, img->height))
                         printf("  %-10s%.6f, %.6f  %.6f x %.6f  %s\n", WideToUtf8(a.type).c_str(), a.x, a.y, a.w, a.h, WideToUtf8(a.name).c_str());
             }
-            AdjustSet set;
-            if (x.Adjustment(set)) {
-                printf("  Adjust   ");
+            for (const bool original : {false, true}) {
+                AdjustSet set;
+                if (!(original ? x.Original(set) : x.Adjustment(set))) continue;
+                printf(original ? "  Original " : "  Adjust   ");
                 const Adjust none;
                 for (const auto& f : fields)
                     if (set.base.*f.m != none.*f.m) printf(" %ls=%d", f.name, set.base.*f.m);

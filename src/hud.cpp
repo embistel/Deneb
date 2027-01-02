@@ -895,6 +895,7 @@ namespace {
 constexpr float kGlowWidth = 1.5f;      // px each side of a stroke, at 100%
 constexpr float kGlowAlpha = 0.5f;      // times the stroke's alpha
 constexpr float kTextGlowAlpha = 0.3f;  // each of the eight copies of the text round it
+const D2D1_COLOR_F kFaded = D2D1::ColorF(1, 1, 1, 0.6f);  // Faded's white
 }  // namespace
 
 void Hud::Glowing(const std::function<void()>& draw)
@@ -990,7 +991,7 @@ void Hud::Handle(float x, float y)
 }
 
 void Hud::AdjustOverlay(const RECT& square, int xValue, int yValue, const wchar_t* xTag, const wchar_t* yTag,
-                        std::wstring (*xText)(int), std::wstring (*yText)(int))
+                        std::wstring (*xText)(int), std::wstring (*yText)(int), const POINT* was)
 {
     if (!xText) xText = SignedText;
     if (!yText) yText = SignedText;
@@ -1021,6 +1022,14 @@ void Hud::AdjustOverlay(const RECT& square, int xValue, int yValue, const wchar_
     };
 
     Glowing([&] {
+        if (was) {  // the original's: a cross from side to side, a dot where the two meet
+            const float ox = snap(atX(was->x)), oy = snap(atY(was->y));
+            Faded(kFaded, 1.0f, [&](float w) {
+                dc_->DrawLine(D2D1::Point2F(l + 2.0f, oy), D2D1::Point2F(r - 2.0f, oy), brush_.Get(), w);
+                dc_->DrawLine(D2D1::Point2F(ox, t + 2.0f), D2D1::Point2F(ox, b - 2.0f), brush_.Get(), w);
+            });
+            if (!glow_) dc_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox, oy), 3.5f * s, 3.5f * s), brush_.Get());
+        }
         // The square (two pixels, on whole pixels), and a guide from each ruler towards the cursor's position: they
         // stop short of the values.
         Pen(ink);
@@ -1130,6 +1139,16 @@ void Hud::CurveOverlay(const RECT& square, const CurveView& v)
         pts.push_back(D2D1::Point2F(X(u), Y(v.curve ? v.curve->At(u) : u)));
     }
     const D2D1_COLOR_F ink(v.rgb[0], v.rgb[1], v.rgb[2], 1.0f);
+    std::vector<D2D1_POINT_2F> was[5];  // the original's: the channels' under its curve
+    for (uint32_t c = 0; c < 5; ++c) {
+        const Curve* k = c < 4 ? v.wasChannels[c] : v.was;
+        if (!k) continue;
+        was[c].reserve(size_t(columns));
+        for (int i = 0; i < columns; ++i) {
+            const double u = double(i) / (columns - 1);
+            was[c].push_back(D2D1::Point2F(X(u), Y(k->Empty() ? u : k->At(u))));
+        }
+    }
 
     Glowing([&] {
         // The square, its quarters and the diagonal.
@@ -1179,6 +1198,10 @@ void Hud::CurveOverlay(const RECT& square, const CurveView& v)
             const bool strong = v.planes == 1 || picked(p);
             Pen(v.planes == 1 ? D2D1::ColorF(1, 1, 1, 0.85f) : strong ? kPlane[p] : pale(kPlane[p]), 0.7f);
             stroke(hist[p], (lit(p) ? 2.4f : strong ? 1.5f : 1.0f) * s);
+        }
+        for (uint32_t c = 0; c < 5; ++c) {
+            if (was[c].empty()) continue;
+            Faded(c < 4 ? D2D1::ColorF(kLine[c].r, kLine[c].g, kLine[c].b, 0.5f) : kFaded, 1.2f * s, [&](float w) { stroke(was[c], w); });
         }
         for (uint32_t c = 0; c < 4; ++c) {
             if (channel[c].empty()) continue;
@@ -1322,7 +1345,33 @@ void Hud::FootShapes(const PanelFootView& v)
         Text(name, ui_.Get(), r, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, D2D1::ColorF(1, 1, 1, active ? 1.0f : 0.5f));
     };
     if (v.autoTab) word(v.autoCell, L"Auto", v.autoHot, true);
-    for (const PanelFootView::Tab& t : v.tabs) word(t.cell, t.name, t.hot, t.active);
+    word(v.presets, L"Presets", v.presetsHot, true);
+    int first = 3, last = -1;  // of the three, those there are
+    for (int i = 0; i < 3; ++i)
+        if (v.state[i].right > v.state[i].left) {
+            first = std::min(first, i);
+            last = i;
+        }
+    if (last >= first) {
+        static const wchar_t* const kState[3] = {L"None", L"Original", L"Current"};
+        const float top = v.state[first].top, bottom = v.state[first].bottom, left = v.state[first].left, right = v.state[last].right;
+        if (!glow_)
+            for (int i = first; i <= last; ++i) {
+                const bool hot = v.stateHot == i;
+                SetBrush(i == v.stateOn ? (hot ? D2D1::ColorF(0.78f, 0.92f, 1.0f) : white) : hot ? D2D1::ColorF(0.4f, 0.4f, 0.4f, 0.85f) : D2D1::ColorF(0.1f, 0.1f, 0.1f, 0.78f));
+                dc_->FillRectangle(v.state[i], brush_.Get());
+            }
+        Pen(white);
+        Polyline({D2D1::Point2F(left + 1, top), D2D1::Point2F(left + 1, bottom - 1), D2D1::Point2F(right - 1, bottom - 1), D2D1::Point2F(right - 1, top)}, frame);
+        if (!v.framed) Line(D2D1::Point2F(left, top + 1), D2D1::Point2F(right, top + 1), frame);
+        for (int i = first + 1; i <= last; ++i) Line(D2D1::Point2F(v.state[i].left, top), D2D1::Point2F(v.state[i].left, bottom - 1), frame);
+        for (int i = first; i <= last; ++i) {
+            const bool on = i == v.stateOn;
+            if (on && glow_) continue;  // (dark on white: no glow)
+            Text(kState[i], ui_.Get(), v.state[i], DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                 on ? D2D1::ColorF(0.05f, 0.05f, 0.05f) : D2D1::ColorF(1, 1, 1, v.stateCan >> i & 1u ? 1.0f : 0.45f));
+        }
+    }
     if (!v.channels) return;
     // The R G B tabs: one row, their sides and bottom the frame's line, each filled: on, with its channel's colour;
     // off, dark with the letter gray. The one under the cursor lighter. A CMYK picture's: C M Y and K (gray).
@@ -1566,7 +1615,8 @@ void Hud::LevelsStrip(const LevelsView& v)
                                DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, soft);
             }
         }
-        // The tone curve the handles make, as the curves' square draws its own.
+        // The tone curve the handles make, as the curves' square draws its own, over the original's.
+        if (v.was.size() >= 2) Faded(kFaded, 1.2f * s, [&](float w) { Polyline(v.was, w); });
         if (v.curve.size() >= 2) {
             Pen(ink, 1.3f);
             Polyline(v.curve, 2.0f * s);
@@ -2271,6 +2321,14 @@ float Hud::ToolPanel(const D2D1_RECT_F& box, const std::wstring& title)
     return std::min(right, left + m.widthIncludingTrailingWhitespace);
 }
 
+void Hud::Faded(const D2D1_COLOR_F& c, float width, const std::function<void(float)>& draw)
+{
+    if (glow_) return;
+    SoftGlow(width, 1.3f, draw);
+    SetBrush(c);
+    draw(width);
+}
+
 void Hud::SoftGlow(float width, float alpha, const std::function<void(float)>& draw)
 {
     static const float kLayers[][2] = {{2.5f, 0.24f}, {5.5f, 0.15f}, {9.5f, 0.10f}, {15.0f, 0.06f}};  // px more at 100%, alpha
@@ -2335,8 +2393,15 @@ void Hud::Sliders(const SlidersView& v)
                 if (b > std::max(a, after)) dc_->DrawLine({std::max(a, after), y}, {b, y}, brush, width, round_.Get());
             };
             const bool tickSeen = std::fabs(x - zero) > knob + 1.0f * s;
+            // The original's: a small pointer down at its place on the line, clear of the ring there.
+            ComPtr<ID2D1PathGeometry> mark;
+            if (row.marked) {
+                const float q = mid + std::clamp(row.was, -1.0f, 1.0f) * half, tip = y - 3.0f * s - (std::fabs(x - q) < knob + 4.0f * s ? knob - 1.0f * s : 0.0f);
+                mark = Triangle(D2D1::Point2F(q, tip), D2D1::Point2F(q - 4.5f * s, tip - 7.0f * s), D2D1::Point2F(q + 4.5f * s, tip - 7.0f * s));
+            }
             if (glow_) {
                 const float strong = row.hot ? 1.25f : 1.0f;
+                if (mark) SoftGlow(1.0f * s, 1.0f, [&](float w) { dc_->DrawGeometry(mark.Get(), brush_.Get(), w); });
                 SoftGlow(line, strong, [&](float w) { along(brush_.Get(), v.trackLeft, v.trackRight, w); });
                 SoftGlow(ring, strong, [&](float w) { dc_->DrawEllipse(D2D1::Ellipse({x, y}, knob, knob), brush_.Get(), w); });
             } else {
@@ -2353,6 +2418,10 @@ void Hud::Sliders(const SlidersView& v)
                 if (tickSeen) {  // 0
                     SetBrush(D2D1::ColorF(1, 1, 1, 0.6f));
                     dc_->DrawLine({zero, y - tick}, {zero, y + tick}, brush_.Get(), std::max(1.0f, s));
+                }
+                if (mark) {
+                    SetBrush(D2D1::ColorF(1, 1, 1, 0.9f));
+                    dc_->FillGeometry(mark.Get(), brush_.Get());
                 }
                 SetBrush(D2D1::ColorF(1, 1, 1, row.hot || row.set ? 1.0f : 0.85f));
                 dc_->DrawEllipse(D2D1::Ellipse({x, y}, knob, knob), brush_.Get(), ring);
@@ -2417,6 +2486,20 @@ void Hud::ColorWheel(const RECT& square, const ColorWheelView& v)
                  D2D1::ColorF(rgb[0] * 0.5f + 0.5f, rgb[1] * 0.5f + 0.5f, rgb[2] * 0.5f + 0.5f, 1.0f));
         }
         const float tick = ring * 0.5f + 4.0f * s;
+        // The original's, under each: the hue's mark, the saturation circle, the way from the centre to the handle.
+        if (v.wasHue)
+            Faded(D2D1::ColorF(1, 1, 1, 0.75f), 1.2f * s, [&](float w) {
+                dc_->DrawLine(Around(cx, cy, rad - tick, float(v.hueWas)), Around(cx, cy, rad + tick, float(v.hueWas)), brush_.Get(), w);
+            });
+        if (v.wasSat) {
+            const float q = SaturationRadius(rad, v.satWas);
+            Faded(kFaded, 1.2f * s, [&](float w) { dc_->DrawEllipse(D2D1::Ellipse(c, q, q), brush_.Get(), w); });
+        }
+        if (v.wasPoint) {
+            const D2D1_POINT_2F p = D2D1::Point2F(v.wasX, v.wasY);
+            Faded(kFaded, 1.2f * s, [&](float w) { dc_->DrawLine(c, p, brush_.Get(), w, round_.Get()); });
+            if (!glow_) dc_->FillEllipse(D2D1::Ellipse(p, 3.5f * s, 3.5f * s), brush_.Get());
+        }
         Pen(D2D1::ColorF(1, 1, 1, 1));
         Line(Around(cx, cy, rad - tick, float(v.hue)), Around(cx, cy, rad + tick, float(v.hue)), (ringHot ? 3.0f : 2.0f) * s);
         // The saturation circle, always there (a press on it takes it); dashed where 0 is while it is elsewhere. Lit

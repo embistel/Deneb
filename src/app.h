@@ -336,6 +336,7 @@ private:
         bool over = false;        // over the file on screen ...
         bool reload = false;      // ... which is read again: a crop, an adjustment, a turn is in it now
         bool dropAdjust = false;  // ... and its adjustment and turn stop being applied once it is back (savedOver_)
+        AdjustSet own;            // savedOwn_
         double started = 0;
     };
     bool PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr& raw, SaveJob& job, std::string& err,
@@ -461,7 +462,12 @@ private:
     int FileTurn() const;  // the orientation tag of the file shown (already in its pixels as decoded)
     static bool IsMeasure(Tool t) { return t >= Tool::ProfileH; }
     static bool IsProfile(Tool t) { return t == Tool::ProfileH || t == Tool::ProfileV; }
-    struct FileAdjust { AdjustSet set; AdjustHistory history; };
+    struct FileAdjust {
+        AdjustSet set;
+        AdjustHistory history;
+        AdjustSet own;                      // Current: the one on the image before none or the original (SwitchColour)
+        std::optional<AdjustSet> switched;  // what the last switch put there: another one right after it is the same undo step
+    };
     const FileAdjust* AdjustOf(const std::wstring& path) const;
     FileAdjust* AdjustOf(const std::wstring& path);
     std::wstring AdjustKey(const std::wstring& source) const;  // adjusts_'s key of a source (a DICOM file's frames: the file's)
@@ -540,7 +546,10 @@ private:
     // PanelButtonAt: 0..2 a channel, 3 the reset, 4 Auto, 5 K, 6 the classic panel's original, 7 its presets, -1 none.
     D2D1_RECT_F PanelResetRect() const;
     D2D1_RECT_F PanelChannelRect(int c) const;
-    D2D1_RECT_F PanelTabRect(int i) const;    // the classic panels' 0 Presets, 1 Original
+    D2D1_RECT_F PanelPresetsRect() const;     // the classic panels' Presets
+    int PanelStateTabs() const;  // the tabs None, Original, Current (ColourState) at the right end: 3; 1, the one shown (a click: the next); 0
+    D2D1_RECT_F PanelStateRect(int i) const;  // (one without a tab: empty)
+    D2D1_RECT_F PanelFootEnd() const;         // the last tab before those
     D2D1_RECT_F PanelAutoRect() const;
     int PanelButtonAt(int x, int y) const;
     bool PanelPress(int x, int y, bool right);  // true: it was on a button
@@ -626,6 +635,16 @@ private:
     void UndoAdjust();
     void RedoAdjust();
     void ClearAdjust();
+    // The image's colour adjustments as a whole: none, the original (what its XMP had when Deneb first read the file, or
+    // the first one saved there since: FileXmp::original), or one's own since. The switch in the adjust panels' foot
+    // and its key go from one to another; the one left for none or the original comes back as Current.
+    enum class ColourState { None, Original, Current };
+    AdjustSet OriginalSet() const;  // of the image on screen; empty: none
+    AdjustSet MarkedOriginal() const;  // the same for the panels' marks: none while a region's adjustment is in them
+    ColourState ColourStateNow() const;
+    void SwitchColour(ColourState to);
+    void NextColourState();  // the key: the original, none, one's own, those there are
+    std::wstring KeyOf(UINT id) const;  // a command's first key, as the menu shows it ("Shift+`"), or empty
     // Auto colour (T): AutoCurves() of the selection's region (TargetRegion) or of the image, from their own pixels,
     // in place of their curves; one undo step. Nothing to change: a toast says so and nothing is recorded. Linear
     // colour (a colour FITS picture: LinearColorImage), whose tone the stretch leaves: each colour's STF as its curve
@@ -1241,6 +1260,11 @@ private:
         std::vector<XmpTag> tags;    // point tags, rectangles among them
         mutable std::optional<std::vector<XmpArea>> areas;  // other programs' (faces), found when they are first shown
         AdjustSet kept;              // the adjustment kept in it (applied when the file is shown)
+        // The original, to go back to: the one kept beside that (Xmp::Original), else the one kept when the file was
+        // read; where there was none, the first that Save kept since. Never one the browse list kept in this session.
+        AdjustSet original;
+        void Read();                 // what xmp has just been parsed from the file: Refresh, and the original
+        void Keep(const AdjustSet& set, bool cameraRaw = true);  // set as the one kept, the original beside it when it is another
         std::vector<XmpLine> lines;  // the info panel's
         void Refresh();              // the fields above from xmp
     };
@@ -1800,7 +1824,8 @@ private:
     Adjust adjustStart_;            // the target's values when the press began
     AdjustSet adjustBefore_;        // the set when the press began (Esc puts it back)
     bool cropWasLast_ = false;      // the last thing Ctrl+Z would undo is a crop (else an adjustment)
-    std::wstring savedOver_;        // file just saved over: its adjustment is in the pixels once it is shown again
+    std::wstring savedOver_;        // file just saved over: its adjustment is in the pixels (or its XMP) once it is shown again
+    AdjustSet savedOwn_;            // its adjustment to switch back to (FileAdjust::own), where the pixels have none in them
     ImagePtr gdiAdjusted_;          // GdiImage(): made again when the image or its adjustment changes
     std::weak_ptr<Image> gdiAdjustedFor_;
     AdjustSet gdiAdjustedSet_;

@@ -238,6 +238,8 @@ them and does not change them.
 On a photo whose camera recorded where it focused, that place is the first tag of the list, `AF`, with a green frame on every focus
 point.
 
+![The tag tool on a camera RAW photo: green frames where the camera focused, a rectangle tag, a point tag, and the list with AF at its head](images/manual-tags.webp)
+
 - `F3` or a click on its row goes there at 100 %, to judge the sharpness.
 - Double-click `AF` and type a label to keep the place as an ordinary tag in the file's XMP. It takes the place of `AF` in the list.
 - `AF` itself is the camera's record: it cannot be moved or removed. `Ctrl+Shift+D` hides it with the other tags.
@@ -264,10 +266,17 @@ cropped.
 - **Only a part**: select it first (right drag), then adjust. An image can have up to 16 such regions.
 - **Compare**: hold `` ` `` (left of `1`) to see the image without its adjustments.
 - **Undo** `Ctrl+Z`, **redo** `Ctrl+Y`, **clear all** `Ctrl+R`.
+- **Back to the original**: the adjustment a file came with, or the first one you saved with *Keep in the XMP*, stays in the file however
+  often you change it. **None**, **Original** and **Current** below each panel, or ``Shift+` ``, switch between them. A thin line with a dark
+  glow in the panel, or a small pointer above a slider, shows where the original stood.
 - **The same on another image**: `E` puts on your last edit. `Ctrl+Shift+E` saves an edit under a name, and `Shift+E` applies it to any
   image at any later time.
 - For sliders, set Settings > View > *Adjust panel style* to Classic. `B` then has brightness and contrast, `H` black, gamma, white,
   shadows, midtones and highlights, and `J` red, green, blue, hue and saturation.
+
+![An adjust panel as a pad and as sliders, with the original's place marked and the buttons None, Original and Current below](images/manual-original.webp)
+
+*The original in the panel of `H`: a thin line in the pad (left), pointers above the sliders (right).*
 
 Each panel with pictures from before and after: [Colour adjustment, step by step](color.md).
 
@@ -304,7 +313,7 @@ keeps its size. For a width and a height of another shape, the dialog has crop, 
 | You have | Left as it comes | The other choice |
 |---|---|---|
 | A turn or flip | *Keep in the orientation tag*: the pixels stay as they are | *Turn the pixels*: for programs that do not read the tag |
-| A colour adjustment | *Keep in the XMP*: the pixels stay as they are, Deneb shows it adjusted and you can change it later. **Other programs show the original** | *Apply to the pixels*: every program shows it, and it cannot be taken back |
+| A colour adjustment | *Keep in the XMP*: the pixels stay as they are, Deneb shows it adjusted and you can change it later. **Other programs show it without the adjustment** | *Apply to the pixels*: every program shows it, and it cannot be taken back |
 
 Choose *Apply to the pixels* for an image you will send to someone else. An adjustment of a selected region always goes into the pixels.
 

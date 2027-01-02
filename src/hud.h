@@ -113,9 +113,10 @@ public:
     // The square of B (brightness / contrast): a thin white square (App::ToolControlRect). Its bottom edge is the X
     // ruler (xTag: C), its left edge the Y ruler (yTag: B), 0 at the centre and 100 at an edge: white hairlines and
     // ticks in the HUD's font, the values at the point they make. xText / yText, when given, write an axis' values
-    // (its ruler's numbers and the value) in its own units.
+    // (its ruler's numbers and the value) in its own units. was: where the original has the two, a cross (Faded) through
+    // the square; null: none, or the same.
     void AdjustOverlay(const RECT& square, int xValue, int yValue, const wchar_t* xTag, const wchar_t* yTag,
-                       std::wstring (*xText)(int) = nullptr, std::wstring (*yText)(int) = nullptr);
+                       std::wstring (*xText)(int) = nullptr, std::wstring (*yText)(int) = nullptr, const POINT* was = nullptr);
     // The adjust UI (the icon bar, the panels, the regions) has no backdrop: white lines and text straight on the
     // image, each with a faint dark glow round it (Glowing below).
     // The icon bar (App::ToolBarRect): an icon a tool, the open one framed, the one under the cursor framed fainter
@@ -172,6 +173,10 @@ public:
         float hx = 0, hy = 0;
         int hot = 0;
         bool cmyk = false;  // a CMYK picture: the amounts read as inks, "C-10 M+5 Y+5" (red up is cyan down)
+        // The original's, where it has others (Faded): the handle's place, the hue's mark, the saturation circle.
+        bool wasPoint = false, wasHue = false, wasSat = false;
+        float wasX = 0, wasY = 0;
+        int hueWas = 0, satWas = 0;
     };
     void ColorWheel(const RECT& square, const ColorWheelView& v);
     struct PanelFootView;  // below
@@ -195,6 +200,7 @@ public:
         float left = 0, one = 0, right = 0, top = 0, mid = 0, bottom = 0, markerTop = 0;
         std::vector<std::pair<float, std::wstring>> ticks;  // the headroom's: x, its label (empty: a tick alone)
         std::vector<D2D1_POINT_2F> input, output, curve;
+        std::vector<D2D1_POINT_2F> was;  // the original's tone curve (Faded; empty: none, or the same)
         D2D1_POINT_2F handle[3]{};
         int hot = -1, active = -1;
         float clipLow = 0, clipHigh = 0;
@@ -227,6 +233,8 @@ public:
         uint32_t planes = 1;
         const Curve* curve = nullptr;  // null or empty: the diagonal
         const Curve* channels[4] = {};  // the composite view: the R, G and B (C, M, Y, K) curves under it, thin (null or empty: none)
+        const Curve* was = nullptr;     // the original's (Faded; null: none, or the same), the channels' too
+        const Curve* wasChannels[4] = {};
         float rgb[3] = {1, 1, 1};
         int hot = -1;
         std::wstring title, value;
@@ -259,7 +267,11 @@ public:
         int hot = -1;  // the cell under the cursor
         bool autoTab = false, autoHot = false;
         D2D1_RECT_F autoCell{};
-        struct Tab { D2D1_RECT_F cell{}; const wchar_t* name = L""; bool hot = false, active = false; } tabs[2];  // as Auto's (the classic panels')
+        D2D1_RECT_F presets{};  // the classic panels' tab for the colour presets, as Auto's
+        bool presetsHot = false;
+        D2D1_RECT_F state[3]{};  // None, Original, Current: tabs joined in a row (or one alone, the others empty), the one the image has white
+        int stateOn = 0, stateHot = -1;
+        uint32_t stateCan = 7;  // bit i: there is such a one
     };
     void PanelFoot(const PanelFootView& v);
     // A classic panel's sliders (App::DrawClassic): a row each, its name, a thin line you see the image through with a
@@ -269,6 +281,8 @@ public:
         std::wstring label, value;
         float y = 0;   // its middle
         float at = 0, zero = 0;  // the value's place on the line, -1 .. 1, and its neutral one's
+        float was = 0;           // the original's (marked: a pointer over the line there)
+        bool marked = false;
         SliderInk ink = SliderInk::Plain;
         bool set = false;  // not at its neutral value
         bool hot = false, held = false, valueHot = false;
@@ -439,6 +453,8 @@ private:
     void Disc(D2D1_POINT_2F c, float rx, float ry);  // filled
     // The sliders' glow: draw strokes a line of the width it is given, dark, a few times, each wider and fainter.
     void SoftGlow(float width, float alpha, const std::function<void(float)>& draw);
+    // A line of the original's in a pad, under the pad's own: thin and faint on a soft dark glow (within Glowing, once).
+    void Faded(const D2D1_COLOR_F& c, float width, const std::function<void(float)>& draw);
     ComPtr<ID2D1LinearGradientBrush> SliderBrush(SliderInk ink, float left, float right, float alpha);
     void Fill(ID2D1Geometry* g);
     ComPtr<ID2D1PathGeometry> Triangle(D2D1_POINT_2F a, D2D1_POINT_2F b, D2D1_POINT_2F c);

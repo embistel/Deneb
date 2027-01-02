@@ -131,6 +131,7 @@ constexpr UINT IDM_FIT_WINDOW = 0x1A20;       // View > Fit window to image
 constexpr UINT IDM_REMEMBER_POS = 0x1A30;     // Settings > Remember window position
 constexpr UINT IDM_NAVIGATOR = 0x1A80;        // View > Navigator
 constexpr UINT IDM_FIT_WIDTH = 0x1B80;        // View > Fit to width (0x1A90 is kTitleBarCommand)
+constexpr UINT IDM_COLOUR_STATE = 0x1BD0;     // Adjust > Original / none / current
 constexpr UINT IDM_CONTINUOUS = 0x1AB0;       // View > Continuous frames
 constexpr UINT IDM_NEXT_FRAME = 0x1AC0;       // + 16 * Edge: View > Next frame > Left, Right, Above, Below (0x1AC0..0x1AF0)
 constexpr UINT IDM_FIT_UPSCALE = 0x1AA0;      // Settings > Enlarge small images to the window
@@ -1141,6 +1142,19 @@ void App::FileXmp::Refresh()
     lines = xmp.Describe();
 }
 
+void App::FileXmp::Read()
+{
+    Refresh();
+    if (!xmp.Original(original)) original = kept;
+}
+
+void App::FileXmp::Keep(const AdjustSet& set, bool cameraRaw)
+{
+    xmp.SetAdjustment(set, cameraRaw);
+    xmp.SetOriginal(original);
+    Refresh();
+}
+
 const App::FileXmp* App::XmpOf(const std::wstring& file) const
 {
     const auto it = xmps_.find(ToLower(file));
@@ -1156,7 +1170,7 @@ App::FileXmp& App::XmpFor(const std::wstring& file)
         it->second.sidecar = sidecar;
         if (sidecar) it->second.sidecarName = FileNameOf(XmpSidecarOf(file));
         if (!packet.empty()) it->second.xmp.Parse(packet);
-        it->second.Refresh();
+        it->second.Read();
     }
     TakeSidecarNow(it->second, file);  // about to change: with the newer sidecar's rating and label
     return it->second;
@@ -1215,7 +1229,7 @@ void App::TakeXmp(const std::wstring& source, const Image& img)
     fx.sidecar = !img.xmpSidecar.empty();
     fx.sidecarName = FileNameOf(img.xmpSidecar);
     if (!img.xmp.empty()) fx.xmp.Parse(img.xmp);
-    fx.Refresh();
+    fx.Read();
     if (img.xmpSidecarLater) {
         fx.sidecarLater = true;
         if (!shot_.out.empty()) TakeSidecarNow(fx, file);  // a screenshot is one frame: now
@@ -1335,6 +1349,7 @@ std::shared_ptr<const Xmp> App::SourceXmp() const
     if (!fx) return nullptr;
     auto out = std::make_shared<Xmp>(fx->xmp);
     out->SetAdjustment({});
+    out->SetOriginal({});
     out->DropPixelFields();
     out->AreasAsShown(StoredTurn(), SourceWidth(), SourceHeight());
     if (ShownPage() != 0) out->MapRegions([](double&, double&, double&, double&) { return false; }, 0, 0);  // the first page's
@@ -1404,8 +1419,14 @@ void App::ShowEntry(const EntryPtr& e, bool preview)
     const bool savedOverThis = !savedOver_.empty() && !_wcsicmp(e->path.c_str(), savedOver_.c_str());
     if (!preview && savedOverThis) {
         // Just saved over itself with its brightness / contrast, or turned: that is in the file, this image has it.
+        // (Kept in its XMP instead, as FinishOutput read it again: applied as when it was opened.)
         adjusts_.erase(ToLower(savedOver_));
         orients_.erase(ToLower(savedOver_));
+        FileAdjust now;
+        now.set = XmpFor(savedOver_).kept;
+        now.own = savedOwn_;
+        if (e->image && !e->image->IsCmyk()) now.set.curves[kCurveK] = Curve{};
+        if (!now.set.Empty() || !now.own.Empty()) adjusts_[ToLower(savedOver_)] = now;
         savedOver_.clear();
     }
     const ImagePtr img = preview ? e->preview : e->image;
@@ -3269,12 +3290,13 @@ void App::KeepAdjustInXmp()
     const FileAdjust* fa = AdjustOf(ShownPath());
     const AdjustSet set = XmpForm(fa ? fa->set : AdjustSet{});
     FileXmp& fx = XmpFor(file);
-    fx.xmp.SetAdjustment(set, !image_->IsCmyk());
-    fx.Refresh();
+    fx.Keep(set, !image_->IsCmyk());
+    if (fx.original.Empty()) fx.original = fx.kept;  // the first one saved
     StoreXmp(file);
     if (browse_.on && browse_.snapValid && !_wcsicmp(browse_.snapPath.c_str(), ShownPath().c_str()))
         browse_.snap = fa ? fa->set : AdjustSet{};  // kept now: nothing left for the list to keep
-    Toast(set.Empty() ? L"Adjustment removed from the XMP of " + FileNameOf(file)
+    Toast(set.Empty() ? L"Adjustment removed from the XMP of " + FileNameOf(file) +
+                            (fx.original.Empty() ? std::wstring() : L"  \u00B7  the original stays there to go back to")
                       : L"Adjustment kept in the XMP of " + FileNameOf(file) + L"  \u00B7  the pixels unchanged", 2200);
     Invalidate();
 }
@@ -3573,10 +3595,14 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
     const bool adjusted = HasAdjustment() && !adjustInXmp, resized = size.Any();
     const AdjustSet keptSet = adjustInXmp ? XmpForm(AdjustOf(ShownPath())->set) : AdjustSet{};
     const bool cameraRaw = !image_->IsCmyk();
-    auto withAdjust = [adjustInXmp, keptSet, cameraRaw](std::shared_ptr<const Xmp> x) -> std::shared_ptr<const Xmp> {
-        if (!adjustInXmp) return x;
+    // The original beside it, in the file itself also without one; not once the pixels have an adjustment in them.
+    const bool withOriginal = adjustInXmp || (!adjusted && _wcsicmp(path.c_str(), currentPath_.c_str()) == 0);
+    const AdjustSet original = withOriginal ? OriginalSet() : AdjustSet{};
+    auto withAdjust = [adjustInXmp, keptSet, cameraRaw, original](std::shared_ptr<const Xmp> x) -> std::shared_ptr<const Xmp> {
+        if (!adjustInXmp && original.Empty()) return x;
         auto out = x ? std::make_shared<Xmp>(*x) : std::make_shared<Xmp>();
         out->SetAdjustment(keptSet, cameraRaw);
+        out->SetOriginal(original);
         return out;
     };
     const std::wstring keptNote = adjustInXmp ? L"  \u00B7  the adjustment kept in its XMP" : L"";
@@ -3617,6 +3643,10 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
     // a file encoded again (its pixels are not quite those on screen) or resized.
     job.reload = job.over && (adjusted || jpeg || lossy || resized || orient != 1 || original_);
     job.dropAdjust = job.over && (adjusted || orient != 1);
+    if (const FileAdjust* fa = AdjustOf(ShownPath()); fa && job.dropAdjust && !adjusted) {
+        job.own = ColourStateNow() == ColourState::Current ? fa->set : fa->own;
+        job.own.rois.clear();
+    }
     job.from = ShownFile();
     // The file's XMP goes into the one written (beside a .jph), its tags moved with the part written; what Deneb is
     // still writing into it lands first (the file is read, or replaced).
@@ -3890,7 +3920,10 @@ void App::FinishOutput(const SaveJob& job)
             // The adjustment (or the crop, the turn) is in the file now. Read it again; an adjustment or a turn stops
             // being applied the moment the new image is on screen. Until then the old one stays as it was, so nothing
             // flickers.
-            if (job.dropAdjust) savedOver_ = currentPath_;
+            if (job.dropAdjust) {
+                savedOver_ = currentPath_;
+                savedOwn_ = job.own;
+            }
             StopAnimation();
             loader_.Evict(currentPath_);
             shown_.reset();
@@ -4120,7 +4153,7 @@ const ShortName kShortNames[] = {
     {IDM_ROTATE_CCW, L"Rotate left"},
     {IDM_FLIP_H, L"Flip left-right"}, {IDM_FLIP_V, L"Flip up-down"}, {IDM_SHOW_TAGS, L"Show tags"}, {IDM_LENS, L"Lens correction"},
     {IDM_BAND_MATHS, L"Band maths"}, {IDM_COLOR_BAR, L"Colour bar"}, {IDM_TOOL, L"Brightness"}, {IDM_TOOL + 16, L"Tone levels"},
-    {IDM_TOOL + 32, L"Colour circle"}, {IDM_CLEAR_ADJUST, L"Clear colours"}, {IDM_QUICK_COLOR, L"Quick colour"}, {IDM_PRESET_SAVE, L"Save preset"},
+    {IDM_TOOL + 32, L"Colour circle"}, {IDM_CLEAR_ADJUST, L"Clear colours"}, {IDM_COLOUR_STATE, L"Original colours"}, {IDM_QUICK_COLOR, L"Quick colour"}, {IDM_PRESET_SAVE, L"Save preset"},
     {IDM_MEASURE, L"Row profile"}, {IDM_MEASURE + 16, L"Column profile"}, {IDM_MEASURE + 32, L"Region statistics"}, {IDM_HELP, L"This help"},
     {IDM_FILTER, L"Smooth or pixels"}, {IDM_ZOOMED_NEXT, L"Pixels to smooth"}, {IDM_ZOOMED_PREV, L"Smooth to pixels"},
     {IDM_UPSCALED, L"Upscaled"}, {IDM_CONTINUOUS, L"Joined frames"},
@@ -4337,7 +4370,7 @@ void App::DrawHelp()
             v.tools[0].text = L"Sliders: brightness, contrast.";
             v.tools[1].text = L"Sliders: black, gamma, white, shadows, midtones, highlights. Click a number to type it.";
             v.tools[2].title = L"Colour balance";
-            v.tools[2].text = L"Sliders: red, green, blue, hue, saturation. Original, while held: the image without its adjustments.";
+            v.tools[2].text = L"Sliders: red, green, blue, hue, saturation.";
         }
         Hud::HelpGroup panel{L"In an open panel"}, image{L"With one key"}, scope{L"What it changes"};
         panel.rows = {{{L"Click", L"Drag"}, L"Set the value under the pointer"},
@@ -4358,6 +4391,7 @@ void App::DrawHelp()
         HelpAdd(image, keys({IDM_PRESETS}), L"Colour presets: put one on the image");
         HelpAdd(image, keys({IDM_PRESET_SAVE}), L"Save this edit as a colour preset");
         HelpAdd(image, keys({IDC_UNDO, IDC_REDO}), L"Undo, redo");
+        HelpAdd(image, keys({IDM_COLOUR_STATE}), L"The original, none, and back to yours");
         HelpAdd(image, keys({IDM_CLEAR_ADJUST}), L"Clear every adjustment");
         scope.rows.push_back({{select}, L"Do this first to adjust that region alone"});
         HelpAdd(scope, keys({IDC_CH_RED, IDC_CH_GREEN, IDC_CH_BLUE}), L"One channel shown: the curve is for it alone");
@@ -7512,7 +7546,7 @@ void UpdateSave(HWND dlg, SaveAsk& ask)
         SetDlgItemTextW(dlg, kSaveAdjustNote,
                         !ask.xmpPossible ? L"An adjustment of a region goes into the pixels only."
                         : inXmp ? L"The pixels stay as they are, the adjustment goes into the file's XMP: Deneb applies it, "
-                                  L"other programs show the original."
+                                  L"other programs show the image without it."
                                 : L"The adjustment in the pixels: every program shows it.");
     }
     const std::wstring typed = TypedSize(dlg, ask);
@@ -7989,6 +8023,8 @@ void App::Save()
         // The adjustment taken off (Ctrl+R): it can go from the XMP.
         a.question = L"Remove the adjustment kept in the XMP?";
         a.detail = L"The pixels stay as they are: only " + xmpIn + (inside && beside ? L" change." : L" changes.");
+        if (const AdjustSet original = OriginalSet(); !original.Empty())
+            a.detail += L"\nThe original stays there to go back to: " + ColourSummary(original);
         a.okSafe = true;
         const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kSaveOverDialog), hwnd_, SaveOverProc, LPARAM(&a));
         a.header.Free();
@@ -8057,8 +8093,9 @@ void App::Save()
     a.adjust = adjusted;
     a.xmpPossible = xmpPossible;
     a.pixelsPossible = why.empty();
+    const bool beside1 = ColourStateNow() == ColourState::Current && !OriginalSet().Empty();
     a.xmpNote = xmpPossible ? L"The pixels stay as they are: Deneb applies the adjustment each time it opens the file (" + where +
-                                  L"). Ctrl+R, then Ctrl+S takes it out."
+                                  (beside1 ? L"). The original stays there beside it." : L"). Ctrl+R, then Ctrl+S takes it out.")
                 : original_ ? L"With a crop, the adjustment goes into the pixels."
                             : L"An adjustment of a region goes into the pixels only.";
     a.pixelsNote = a.pixelsPossible ? L"Into the pixels" + how + L": the original cannot be brought back." : cannot;
@@ -8393,17 +8430,46 @@ D2D1_RECT_F App::PanelAutoRect() const
     return D2D1::RectF(left, reset.top, left + w, reset.top + h);
 }
 
-// The classic style's own two after them, under the curves too: the colour presets' menu and the original (that one alone
-// where there is no room for both, none where there is none for it either).
-D2D1_RECT_F App::PanelTabRect(int i) const
+D2D1_RECT_F App::PanelFootEnd() const
 {
-    const float s = DpiScale(), gap = std::round(8 * s), presets = std::round(62 * s), original = std::round(64 * s);
-    const D2D1_RECT_F before = tool_ == Tool::Levels ? PanelAutoRect()
-                               : tool_ == Tool::Curve && CurveChannels() ? PanelChannelRect(int(CurveChannels()) - 1) : PanelResetRect();
-    const float first = before.right + gap, end = float(ToolControlRect().right);
-    const bool both = first + presets + gap + original <= end;
-    const float left = first + (i && both ? presets + gap : 0.0f), right = left + (i ? original : presets);
-    if (!ClassicStyle() || right > end || (!i && !both)) return D2D1::RectF(0, 0, 0, 0);
+    return tool_ == Tool::Levels ? PanelAutoRect()
+           : tool_ == Tool::Curve && CurveChannels() ? PanelChannelRect(int(CurveChannels()) - 1) : PanelResetRect();
+}
+
+// At the foot's right end, None, Original and Current joined in a row; where there is no room for the three, the one
+// shown alone (none where there is no room for that). In the classic style the colour presets' tab is between them
+// and the others, where there is room for it too.
+constexpr float kStateWidth[3] = {42, 57, 55};
+
+int App::PanelStateTabs() const
+{
+    const float s = DpiScale(), room = float(ToolControlRect().right) - PanelFootEnd().right - std::round(6 * s);
+    float total = 0;
+    for (const float w : kStateWidth) total += std::round(w * s);
+    return total <= room ? 3 : std::round(kStateWidth[1] * s) <= room ? 1 : 0;
+}
+
+D2D1_RECT_F App::PanelStateRect(int i) const
+{
+    const int tabs = PanelStateTabs();
+    if (tabs == 0 || (tabs == 1 && i != (keyNoAdjust_ ? 0 : int(ColourStateNow())))) return D2D1::RectF(0, 0, 0, 0);
+    const float s = DpiScale();
+    const D2D1_RECT_F before = PanelFootEnd();
+    float right = float(ToolControlRect().right);
+    if (tabs == 1) return D2D1::RectF(right - std::round(kStateWidth[1] * s), before.top, right, before.bottom);
+    for (int k = 2; k > i; --k) right -= std::round(kStateWidth[k] * s);
+    return D2D1::RectF(right - std::round(kStateWidth[i] * s), before.top, right, before.bottom);
+}
+
+D2D1_RECT_F App::PanelPresetsRect() const
+{
+    const float s = DpiScale(), gap = std::round(8 * s);
+    const D2D1_RECT_F before = PanelFootEnd();
+    const float left = before.right + gap, right = left + std::round(62 * s);
+    float end = float(ToolControlRect().right);
+    for (int i = 0; i < 3; ++i)
+        if (const D2D1_RECT_F state = PanelStateRect(i); state.right > state.left) end = std::min(end, state.left - std::round(6 * s));
+    if (!ClassicStyle() || right > end) return D2D1::RectF(0, 0, 0, 0);
     return D2D1::RectF(left, before.top, right, before.bottom);
 }
 
@@ -8415,8 +8481,9 @@ int App::PanelButtonAt(int x, int y) const
     const auto in = [&](const D2D1_RECT_F& r) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; };
     if (in(PanelResetRect())) return 3;
     if (tool_ == Tool::Levels && in(PanelAutoRect())) return 4;
-    if (in(PanelTabRect(0))) return 7;
-    if (in(PanelTabRect(1))) return 6;
+    if (in(PanelPresetsRect())) return 7;
+    for (int i = 0; i < 3; ++i)
+        if (in(PanelStateRect(i))) return 8 + i;
     if (tool_ == Tool::Curve)
         for (int c = 0; c < int(CurveChannels()); ++c)
             if (in(PanelChannelRect(c))) return c < 3 ? c : 5;
@@ -8797,14 +8864,13 @@ bool App::PanelPress(int x, int y, bool right)
         return true;
     }
     if (right) return true;
-    if (b == 6) {  // the original for as long as the button is held (as Without colour adjustments' key)
-        keyNoAdjust_ = VK_LBUTTON;
-        SetCapture(hwnd_);
-        Invalidate();
+    if (b >= 8) {
+        if (PanelStateTabs() == 1) NextColourState();
+        else SwitchColour(ColourState(b - 8));
         return true;
     }
     if (b == 7) {
-        const D2D1_RECT_F r = PanelTabRect(0);
+        const D2D1_RECT_F r = PanelPresetsRect();
         ShowPresetMenu(POINT{LONG(r.left), LONG(r.top)}, true);
         return true;
     }
@@ -9354,6 +9420,20 @@ void App::DrawCurveOverlay(const RECT& square, const Hud::PanelFootView& foot)
         if (image_->type == PixelType::F32) swprintf(buf, 96, nominal > 1 ? L"%.1f \u2192 %.1f" : L"%.3f \u2192 %.3f", in * nominal, out * nominal);
         else swprintf(buf, 96, L"%.0f \u2192 %.0f", std::floor(in * nominal + 0.5), std::floor(out * nominal + 0.5));
         cv.value = buf;
+    }
+    // The original's curves, where they are others (a channel's while it is shown, one not picked left out).
+    const AdjustSet was = MarkedOriginal();
+    if (!was.Empty()) {
+        const auto other = [](const Curve& p, const Curve& q) {
+            for (int i = 0; i <= 64; ++i) {
+                const double u = i / 64.0;
+                if (std::fabs((p.Empty() ? u : p.At(u)) - (q.Empty() ? u : q.At(u))) > 0.003) return true;
+            }
+            return false;
+        };
+        if (!pinned && other(was.curves[kCurveMaster], curves[kCurveMaster])) cv.was = &was.curves[kCurveMaster];
+        for (uint32_t c = 0; c < channels && rgb; ++c)
+            if (const Curve& k = was.curves[c < 3 ? kCurveRed + c : kCurveK]; (mask >> c & 1u) && other(k, curveOf(c))) cv.wasChannels[c] = &k;
     }
     cv.foot = &foot;
     hud_.CurveOverlay(square, cv);
@@ -9964,6 +10044,14 @@ void App::DrawLevels(const RECT& sq, const Hud::PanelFootView& foot, float title
         const double out = LevelsValue(ax.V(x), a);
         v.curve.push_back(D2D1::Point2F(float(x), float(ax.bottom - out * (ax.bottom - ax.top))));
     }
+    if (const AdjustSet was = MarkedOriginal(); !was.Empty()) {  // the original's, where it is another
+        float apart = 0;
+        for (const D2D1_POINT_2F& p : v.curve) {
+            v.was.push_back(D2D1::Point2F(p.x, float(ax.bottom - LevelsValue(ax.V(p.x), was.base) * (ax.bottom - ax.top))));
+            apart = std::max(apart, std::fabs(v.was.back().y - p.y));
+        }
+        if (apart < 0.5f) v.was.clear();
+    }
     // Each handle's values, as B shows its two: where it stands (the black and white points, the mid as its gamma)
     // and its height.
     wchar_t gamma[32];
@@ -10093,15 +10181,27 @@ void App::DrawToolPanel()
     f.autoTab = tool_ == Tool::Levels;
     f.autoCell = PanelAutoRect();
     f.autoHot = panelHot_ == 4;
-    if (ClassicStyle()) {
+    f.presets = PanelPresetsRect();
+    f.presetsHot = panelHot_ == 7;
+    {
         const FileAdjust* fa = AdjustOf(ShownPath());
-        f.tabs[0] = {PanelTabRect(0), L"Presets", panelHot_ == 7, true};
-        f.tabs[1] = {PanelTabRect(1), L"Original", panelHot_ == 6 || keyNoAdjust_, fa && !fa->set.Empty()};
+        const ColourState now = ColourStateNow();
+        for (int i = 0; i < 3; ++i) f.state[i] = PanelStateRect(i);
+        f.stateOn = keyNoAdjust_ ? 0 : int(now);
+        f.stateHot = panelHot_ >= 8 ? panelHot_ - 8 : -1;
+        f.stateCan = 1u | (OriginalSet().Empty() ? 0u : 2u) | (now == ColourState::Current || (fa && !fa->own.Empty()) ? 4u : 0u);
     }
     hud_.SetDim(usable ? 1.0f : 0.35f);
+    const AdjustSet was = MarkedOriginal();
+    const bool marked = !was.Empty();
     if (sliders) DrawClassic();
     else switch (tool_) {
-    case Tool::Tone: hud_.AdjustOverlay(sq, a.contrast, a.brightness, L"C", L"B"); break;
+    case Tool::Tone: {
+        const POINT at = {was.base.contrast, was.base.brightness};
+        hud_.AdjustOverlay(sq, a.contrast, a.brightness, L"C", L"B", nullptr, nullptr,
+                           marked && (at.x != a.contrast || at.y != a.brightness) ? &at : nullptr);
+        break;
+    }
     case Tool::Levels: DrawLevels(sq, f, titleEnd); break;
     case Tool::Color: {
         Hud::ColorWheelView w;
@@ -10114,6 +10214,15 @@ void App::DrawToolPanel()
         w.hy = float(hy);
         w.hot = int(toolDrag_ ? colorPart_ : colorHot_);
         w.cmyk = cmyk;
+        if (const Adjust& o = was.base; marked) {
+            w.wasPoint = (o.red != a.red || o.green != a.green || o.blue != a.blue) && HandlePoint(o, hx, hy);
+            w.wasX = float(hx);
+            w.wasY = float(hy);
+            w.wasHue = o.hue != a.hue;
+            w.hueWas = o.hue;
+            w.wasSat = o.saturation != a.saturation;
+            w.satWas = o.saturation;
+        }
         hud_.ColorWheel(sq, w);
         break;
     }
@@ -10759,6 +10868,7 @@ void App::ClearAdjust()
     if (!BrowseEditable()) return;
     FileAdjust* fa = AdjustOf(ShownPath());
     if (!fa || fa->set.Empty()) return;
+    if (ColourStateNow() == ColourState::Current) fa->own = fa->set;
     const AdjustSet before = fa->set;
     fa->set = AdjustSet{};
     fa->history.Record(before, fa->set);
@@ -10767,6 +10877,92 @@ void App::ClearAdjust()
     Toast(fx && !fx->kept.Empty() ? L"Adjustments cleared (Ctrl+Z to undo; Ctrl+S removes the one kept in the XMP)"
                                   : L"Adjustments cleared (Ctrl+Z to undo)", fx && !fx->kept.Empty() ? 2600 : 1500);
     Invalidate();
+}
+
+AdjustSet App::OriginalSet() const
+{
+    const FileXmp* fx = image_ && !currentPath_.empty() && ShownPage() == 0 ? XmpOf(ShownFile()) : nullptr;
+    if (!fx) return {};
+    AdjustSet set = fx->original;
+    if (!image_->IsCmyk()) set.curves[kCurveK] = Curve{};  // (as TakeXmp puts it on)
+    return set;
+}
+
+AdjustSet App::MarkedOriginal() const
+{
+    const FileAdjust* fa = image_ ? AdjustOf(ShownPath()) : nullptr;
+    if (hasRoi_ || (fa && (toolDrag_ || spaceEdit_ ? adjustIndex_ : PeekRegion(fa->set)) >= 0)) return {};  // (the original is the image's)
+    return OriginalSet();
+}
+
+App::ColourState App::ColourStateNow() const
+{
+    const FileAdjust* fa = image_ ? AdjustOf(ShownPath()) : nullptr;
+    if (!fa || XmpForm(fa->set).Empty()) return ColourState::None;
+    return SameColour(fa->set, OriginalSet()) ? ColourState::Original : ColourState::Current;
+}
+
+std::wstring App::KeyOf(UINT id) const
+{
+    std::wstring text = keymap_.MenuText(id);
+    const size_t tab = text.find(L'\t');
+    text = tab == std::wstring::npos ? std::wstring() : text.substr(tab + 1);
+    if (const size_t at = text.find(L"Backtick"); at != std::wstring::npos) text.replace(at, 8, L"`");
+    return text;
+}
+
+// One undo step, and switches that follow one another the same one: Ctrl+Z goes back to what was there before the first.
+void App::SwitchColour(ColourState to)
+{
+    if (toolDrag_ || !image_ || currentPath_.empty() || !BrowseEditable()) return;
+    const ColourState at = ColourStateNow();
+    const FileAdjust* had = AdjustOf(ShownPath());
+    const AdjustSet original = OriginalSet();
+    if (to == ColourState::Original && original.Empty()) {
+        Toast(L"No original: nothing was kept in the XMP of " + FileNameOf(ShownFile()) + L" when it was opened", 2400);
+        return;
+    }
+    if (to == ColourState::Current && at != to && (!had || had->own.Empty())) {
+        Toast(at == ColourState::Original ? L"Nothing changed since the original" : L"No adjustments of your own yet", 1600);
+        return;
+    }
+    const AdjustSet set = to == ColourState::None ? AdjustSet{} : to == ColourState::Original ? original : at == to ? had->set : had->own;
+    if (at != to) {
+        FileAdjust& fa = adjusts_[AdjustKey(ShownPath())];
+        const AdjustSet before = fa.set;
+        if (at == ColourState::Current) fa.own = before;
+        if (fa.switched && *fa.switched == before && fa.history.Last()) {
+            if (*fa.history.Last() == set) {
+                fa.history.TakeBack(fa.set);
+                fa.switched.reset();
+            } else {
+                fa.set = set;
+                fa.switched = set;
+            }
+        } else {
+            fa.set = set;
+            fa.history.Record(before, set);
+            fa.switched = set;
+        }
+        cropWasLast_ = false;
+    }
+    Toast(to == ColourState::None ? std::wstring(L"No colour adjustments")
+                                  : (to == ColourState::Original ? L"The original: " : L"Current: ") + ColourSummary(set), 1600);
+    Invalidate();
+}
+
+void App::NextColourState()
+{
+    const FileAdjust* fa = image_ ? AdjustOf(ShownPath()) : nullptr;
+    const bool original = !OriginalSet().Empty(), own = fa && !fa->own.Empty();
+    switch (ColourStateNow()) {
+    case ColourState::Current: SwitchColour(original ? ColourState::Original : ColourState::None); break;
+    case ColourState::Original: SwitchColour(ColourState::None); break;
+    case ColourState::None:
+        if (!own && !original) Toast(L"No colour adjustments here, and no original in the XMP", 1600);
+        else SwitchColour(own ? ColourState::Current : ColourState::Original);
+        break;
+    }
 }
 
 // The image for the CPU (GDI) display, which has no shader: the adjustment is baked into a copy, made again
@@ -11280,6 +11476,7 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
         }
         swprintf(buf, 512, L"Timing    read %.1f  gunzip %.1f  decode %.1f  upload %.1f ms\n", img.readMs, img.inflateMs, img.decodeMs, img.uploadMs);
         debug += buf;
+        const AdjustSet original = ColourStateNow() == ColourState::Original ? AdjustSet{} : OriginalSet();
         if (const FileAdjust* fa = AdjustOf(ShownPath()); fa && !fa->set.Empty()) {
             const AdjustSet& set = fa->set;
             const bool cmyk = img.IsCmyk();
@@ -11298,6 +11495,10 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
                 swprintf(buf, 512, L"          ROI %zu  (%d, %d) %d\u00D7%d   %s\n", i + 1, x0, y0, x1 - x0, y1 - y0, RoiAdjustText(set.rois[i], cmyk).c_str());
                 s += buf;
             }
+        }
+        if (!original.Empty()) {  // another than the one on the image, to go back to
+            const std::wstring key = KeyOf(IDM_COLOUR_STATE);
+            s += L"Original  " + ColourSummary(original) + (key.empty() ? std::wstring() : L"   (" + key + L" switches)") + L"\n";
         }
     }
     // The photo in groups, a section each: the camera and how it shot, the image (when, what wrote it, whose), the
@@ -11581,7 +11782,7 @@ bool App::TakeShot()
         }
         if (!shot_.panelHover.empty()) {
             const std::wstring& h = shot_.panelHover;
-            panelHot_ = h == L"reset" ? 3 : h == L"auto" ? 4 : h == L"original" ? 6 : h == L"r" || h == L"c" ? 0 : h == L"g" || h == L"m" ? 1
+            panelHot_ = h == L"reset" ? 3 : h == L"auto" ? 4 : h == L"presets" ? 7 : h == L"none" ? 8 : h == L"original" ? 9 : h == L"current" ? 10 : h == L"r" || h == L"c" ? 0 : h == L"g" || h == L"m" ? 1
                         : h == L"b" || h == L"y" ? 2 : h == L"k" ? 5 : -1;
             levelsHot_ = h == L"black" ? kLvBlack : h == L"mid" ? kLvMid : h == L"white" ? kLvWhite : -1;  // H's handles
             if (h == L"ev") levelsEvUntil_ = 1e300;                                                     // ... the EV
@@ -12046,7 +12247,7 @@ void App::PressKey(WPARAM vk, bool repeat)
         const uint32_t id = keymap_.Find(uint32_t(vk), KeyMods());
         if (id >= IDM_TOOL && id < IDM_TOOL + 16 * kToolCount) return;  // a panel's key held: one toggle a press
         if (id >= IDM_MEASURE && id < IDM_MEASURE + 16 * kMeasureCount) return;
-        if (id == IDM_TAGS || id == IDM_QUICK_COLOR || id == IDM_CLEAR_XMP_COLOR || id == IDM_PRESETS || id == IDM_PRESET_SAVE) return;
+        if (id == IDM_TAGS || id == IDM_QUICK_COLOR || id == IDM_CLEAR_XMP_COLOR || id == IDM_COLOUR_STATE || id == IDM_PRESETS || id == IDM_PRESET_SAVE) return;
         if (id >= IDM_LABEL && id < IDM_LABEL + 16 * kLabelItems) return;  // a label toggles: once a press
         if (id == IDM_HELP || id == IDM_SETTINGS) return;  // a page, or one window, a press
         if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST || id == IDM_MOVE_TO || id == IDM_COPY_TO || id == IDM_SAVE_TO || id == IDM_COPY_FILE) return;
@@ -13807,6 +14008,7 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     cmds.push_back({IDM_AUTO_COLOR, L"Adjust", L"&Auto colour", L"T", L"Instance", L"Auto colour"});
     cmds.push_back({IDM_FITS_AUTO_COLOR, L"Adjust", L"Auto colour on &open (colour FITS)", L""});
     cmds.push_back({IDM_CLEAR_ADJUST, L"Adjust", L"C&lear all colour adjustments", L"^R", L"Instance", L"Clear adjustments"});
+    cmds.push_back({IDM_COLOUR_STATE, L"Adjust", L"&Original / none / current", L"+Backtick"});
     cmds.push_back({IDM_QUICK_COLOR, L"Adjust", L"&Quick colour apply", L"E"});
     cmds.push_back({IDM_PRESETS, L"Adjust", L"Colour &presets", L"+E"});  // the submenu's title; its key, that menu alone
     cmds.push_back({IDM_PRESET_SAVE, L"Adjust", L"&Save as colour preset ...", L"^+E"});  // (a key of its own: +E loads)
@@ -14009,6 +14211,7 @@ void App::BuildWindowMenu()
     AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
     item(adjustMenu_, IDM_AUTO_COLOR);
     item(adjustMenu_, IDM_CLEAR_ADJUST);
+    item(adjustMenu_, IDM_COLOUR_STATE);
     AppendMenuW(adjustMenu_, MF_SEPARATOR, 0, nullptr);
     item(adjustMenu_, IDM_QUICK_COLOR);
     presetMenu_ = CreatePopupMenu();  // filled as a menu opens (SyncPresetMenu)
@@ -14239,6 +14442,7 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_TAGS) SetTool(Tool::Tag);
     else if (id == IDM_AUTO_COLOR) AutoColor();
     else if (id == IDM_CLEAR_ADJUST) ClearAdjust();
+    else if (id == IDM_COLOUR_STATE) NextColourState();
     else if (id == IDM_QUICK_COLOR) QuickColorApply();
     else if (id == IDM_PRESETS) {  // at the pointer when it is over the window, else in the middle
         POINT p{};
@@ -14891,7 +15095,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN: {
         if (msg == WM_RBUTTONDOWN) rMenuPress_ = false;
-        if (toolDrag_ || measureDrag_ || keyNoAdjust_ == VK_LBUTTON) return 0;  // the other button during a drag
+        if (toolDrag_ || measureDrag_) return 0;  // the other button during a drag
         if (!shot_.noActivate) SetFocus(hwnd_);
         const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
         if (InfoAtPointer(x, y)) {  // the info panel the pointer brought up, over all the rest
@@ -15046,11 +15250,6 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
-        if (msg == WM_LBUTTONUP && keyNoAdjust_ == VK_LBUTTON) {  // the classic panel's Original let go
-            EndNoAdjust();
-            if (GetCapture() == hwnd_) ReleaseCapture();
-            return 0;
-        }
         if (msg == WM_RBUTTONUP && rMenuPress_) {  // [Mouse] RButton=Menu: let go over the window, the menu there
             rMenuPress_ = false;
             ReleaseCapture();
@@ -15111,7 +15310,6 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         rMenuPress_ = false;
         barDrag_ = -1;
         if (toolDrag_) ToolRelease(false);
-        if (keyNoAdjust_ == VK_LBUTTON) EndNoAdjust();
         measureDrag_ = false;
         return 0;
     case WM_RBUTTONDBLCLK:  // a quick second right click on a turn button: counter-clockwise (flipped vertically) once more
