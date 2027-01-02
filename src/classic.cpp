@@ -34,34 +34,48 @@ double End(int row) { return row == kHue ? 180.0 : 100.0; }  // the value at the
 bool IsBalance(int row) { return row >= kRed && row <= kBlue; }
 bool GroupStart(int row) { return row == kBlack || row == kShadows || row == kRed || row == kHue; }  // a gap before it
 
-// What the image has to do with the rows: inks for light, its values in linear light, its headroom (1/10000 of white).
+// What the image has to do with the rows: inks for light, its values in linear light, its headroom (1/10000 of white),
+// what its temperatures read as.
 struct Of {
     bool cmyk = false, linear = false;
     int top = kLevelsUnit;
+    KelvinScale kelvins;
 };
 
 // The temperature's place: even steps of its mired as the eye sees them, closer together toward the blue sky's end, so
-// that 2500 K is the left end, 6500 K the middle and 50000 K the right.
-constexpr double kMiredStep = 1.9, kMiredBend = 0.0056;
-int KelvinAt(double place)
+// that 2500 K is the left end, 6500 K the middle and 50000 K the right. Of a picture that says what light it was balanced
+// for, that one is the middle and the ends are as strong, but that the numbers stop at 50000 K: from a light over 6500 K
+// the right end is that (from one over 9000 K the knob stops short of it).
+struct KelvinTrack {
+    double step = 0, bend = 0;
+    explicit KelvinTrack(const KelvinScale& k)
+    {
+        const double left = 246.0, right = k.asShot ? std::clamp(1e6 / k.asShot - 1e6 / kKelvinMax, 90.0, 134.0) : 134.0;  // mireds to the ends
+        step = (left + right) / 200.0;
+        bend = (left - right) / 20000.0;
+    }
+};
+int KelvinAt(double place, const Of& of)
 {
+    const KelvinTrack t(of.kelvins);
     const double p = std::clamp(place, -100.0, 100.0);
-    return ShownKelvin(MiredOf(kNeutralKelvin) - kMiredStep * p + kMiredBend * p * p);
+    return of.kelvins.Shown(MiredOf(kNeutralKelvin) - t.step * p + t.bend * p * p);
 }
-double PlaceOfKelvin(int kelvin)
+double PlaceOfKelvin(int kelvin, const Of& of)
 {
-    const double in = kMiredStep * kMiredStep - 4.0 * kMiredBend * (MiredOf(kNeutralKelvin) - MiredOf(kelvin));
-    return std::clamp((kMiredStep - std::sqrt(std::max(in, 0.0))) / (2.0 * kMiredBend), -100.0, 100.0);
+    const KelvinTrack t(of.kelvins);
+    const double in = t.step * t.step - 4.0 * t.bend * (MiredOf(kNeutralKelvin) - of.kelvins.Mired(kelvin));
+    return std::clamp((t.step - std::sqrt(std::max(in, 0.0))) / (2.0 * t.bend), -100.0, 100.0);
 }
-int KelvinOf(const Adjust& a, const Of& of) { return ShownKelvin(WhiteBalanceOf(a, of.linear).mired); }
+int KelvinOf(const Adjust& a, const Of& of) { return of.kelvins.Shown(WhiteBalanceOf(a, of.linear).mired); }
 int TintOf(const Adjust& a, const Of& of) { return int(std::lround(WhiteBalanceOf(a, of.linear).tint)); }
 
 // Each keeps the other as it is shown, so that steps there and back come out where they began.
-void PutKelvin(Adjust& a, int kelvin, const Of& of) { SetWhiteBalance(a, {MiredOf(kelvin), double(TintOf(a, of))}, of.linear); }
+void PutKelvin(Adjust& a, int kelvin, const Of& of) { SetWhiteBalance(a, {of.kelvins.Mired(kelvin), double(TintOf(a, of))}, of.linear); }
 void PutTint(Adjust& a, int tint, const Of& of)
 {
     double mired = WhiteBalanceOf(a, of.linear).mired;
-    if (mired >= 1e6 / kKelvinMax && mired <= 1e6 / kKelvinMin) mired = MiredOf(ShownKelvin(mired));
+    if (mired >= of.kelvins.Mired(of.kelvins.Max()) && mired <= of.kelvins.Mired(of.kelvins.Min())) mired = of.kelvins.Mired(of.kelvins.Shown(mired));
     SetWhiteBalance(a, {mired, double(tint)}, of.linear);
 }
 
@@ -99,7 +113,7 @@ double PlaceOf(const Adjust& a, int row, const Of& of)
     case kGamma: return std::clamp(100.0 * std::log(LevelsGamma(a.mid)) / std::log(kGammaEnd), -100.0, 100.0);
     case kShadows: return a.shadow;
     case kHighlights: return a.highlight;
-    case kTemperature: return PlaceOfKelvin(KelvinOf(a, of));
+    case kTemperature: return PlaceOfKelvin(KelvinOf(a, of), of);
     case kTint: return TintOf(a, of);
     case kRed: return ink * a.red;
     case kGreen: return ink * a.green;
@@ -115,7 +129,7 @@ double ZeroOf(int row, int top) { return IsPoint(row) ? PlaceOfPoint(row == kWhi
 bool IsSet(const Adjust& a, int row, const Of& of)
 {
     return row == kGamma ? a.mid != 500 : row == kBlack ? a.black != 0 : row == kWhite || row == kExposure ? a.white != kLevelsUnit
-           : row == kTemperature ? KelvinOf(a, of) != kNeutralKelvin : PlaceOf(a, row, of) != 0;
+           : row == kTemperature ? KelvinOf(a, of) != of.kelvins.Neutral() : PlaceOf(a, row, of) != 0;
 }
 
 const wchar_t* LabelOf(int row, bool cmyk)
@@ -199,7 +213,7 @@ void App::ClassicSet(Adjust& a, int row, double place)
 {
     const int v = int(std::lround(std::clamp(place, -End(row), End(row)))), ink = image_ && image_->IsCmyk() ? -v : v;
     const int top = LevelsTop(), point = int(std::lround((std::clamp(place, -100.0, 100.0) + 100.0) / 200.0 * top));
-    const Of of{image_ && image_->IsCmyk(), image_ && image_->color.IsLinear(), top};
+    const Of of{image_ && image_->IsCmyk(), image_ && image_->color.IsLinear(), top, Kelvins()};
     switch (row) {  // (black and white keep apart, as the strip's handles do)
     case kBrightness: a.brightness = v; break;
     case kContrast:  // it turns about the image's median, as in the square (SetToolValue)
@@ -214,7 +228,7 @@ void App::ClassicSet(Adjust& a, int row, double place)
     case kGamma: a.mid = MidOfGamma(std::pow(kGammaEnd, std::clamp(place, -100.0, 100.0) / 100.0)); break;
     case kShadows: a.shadow = v; break;
     case kHighlights: a.highlight = v; break;
-    case kTemperature: PutKelvin(a, KelvinAt(place), of); break;
+    case kTemperature: PutKelvin(a, KelvinAt(place, of), of); break;
     case kTint: PutTint(a, v, of); break;
     case kRed: a.red = ink; break;
     case kGreen: a.green = ink; break;
@@ -250,7 +264,7 @@ bool App::ClassicPress(int x, int y, bool right)
     if (at.part != ClassicPart::Track || !BeginToolEdit()) return true;
     const ClassicLayout l = ClassicGeometry();
     const double mid = (l.trackLeft + l.trackRight) * 0.5, half = (l.trackRight - l.trackLeft) * 0.5;
-    const double value = PlaceOf(adjustStart_, at.row, Of{image_->IsCmyk(), image_->color.IsLinear(), LevelsTop()}) / End(at.row);
+    const double value = PlaceOf(adjustStart_, at.row, Of{image_->IsCmyk(), image_->color.IsLinear(), LevelsTop(), Kelvins()}) / End(at.row);
     const double knob = mid + std::clamp(value, -1.0, 1.0) * half;  // (at the end when the value lies past it)
     classicRow_ = at.row;
     classicLast_ = x;
@@ -308,7 +322,7 @@ bool App::ClassicWheel(int delta, bool ctrl, POINT p)
     if (at.row < 0 && ColorPartAt(p.x, p.y) != ColorPart::None) at.row = kTemperature;
     if (at.row < 0) return false;
     if (!ToolUsable(tool_, false)) return true;
-    const Of of{image_->IsCmyk(), image_->color.IsLinear(), LevelsTop()};
+    const Of of{image_->IsCmyk(), image_->color.IsLinear(), LevelsTop(), Kelvins()};
     const std::wstring key = AdjustKey(ShownPath());
     const FileAdjust* had = AdjustOf(ShownPath());
     const bool on = classicWheelRow_ == at.row && classicWheelKey_ == key && NowMs() - classicWheelMs_ < kWheelStepMs;
@@ -332,7 +346,7 @@ bool App::ClassicWheel(int delta, bool ctrl, POINT p)
             const int n = int(by) + (by < 0 ? -more : more);
             a = adjustStart_;
             if (at.row == kTint) PutTint(a, Further(TintOf(a, of), n), of);
-            else PutKelvin(a, StepKelvin(KelvinOf(a, of), n), of);
+            else PutKelvin(a, of.kelvins.Step(KelvinOf(a, of), n), of);
         }
     }
     else if (at.row == kWhite) a.white = std::clamp(a.white + int(by * kLevelsUnit / 200), a.black + kLevelsGap, std::max({of.top, a.white, a.black + kLevelsGap}));
@@ -355,12 +369,12 @@ bool App::ClassicWheel(int delta, bool ctrl, POINT p)
 // A click on a number: it is asked for in a box by it.
 void App::ClassicAsk(int row)
 {
-    const Of of{image_->IsCmyk(), image_->color.IsLinear(), LevelsTop()};
+    const Of of{image_->IsCmyk(), image_->color.IsLinear(), LevelsTop(), Kelvins()};
     const Adjust a = ShownAdjust();
     std::wstring text = ValueOf(a, row, of), caption = LabelOf(row, of.cmyk);
     if (!text.empty() && (text.back() == L'\u00B0' || text.back() == L'K')) text.pop_back();
     if (row == kTemperature) {
-        caption += L" (" + std::to_wstring(kKelvinMin) + L".." + std::to_wstring(kKelvinMax) + L" K)";
+        caption += L" (" + std::to_wstring(of.kelvins.Min()) + L".." + std::to_wstring(of.kelvins.Max()) + L" K)";
     } else if (row == kExposure) {
         wchar_t range[48];
         swprintf(range, std::size(range), L" (%+g..%+g EV)", -EvEnd(of), EvEnd(of));
@@ -398,18 +412,18 @@ void App::ClassicAsk(int row)
     }
     if (!BeginToolEdit()) return;
     Adjust n = adjustStart_;
-    if (row == kTemperature) PutKelvin(n, int(std::lround(std::clamp(v, double(kKelvinMin), double(kKelvinMax)))), of);  // (not only the slider's steps)
+    if (row == kTemperature) PutKelvin(n, int(std::lround(std::clamp(v, double(of.kelvins.Min()), double(of.kelvins.Max())))), of);  // (not only the slider's steps)
     else if (IsBalance(row)) PutBalance(n, row, v, of);
     else n.mid = MidOfGamma(v);  // (past the slider's ends too, as far as the levels take it)
     StoreTarget(n);
     ToolRelease(false);
 }
 
-void App::DrawClassic()
+void App::DrawClassic(float titleEnd)
 {
     const ClassicLayout l = ClassicGeometry();
     const Adjust a = ShownAdjust();
-    const Of of{image_->IsCmyk(), image_->color.IsLinear(), LevelsTop()};
+    const Of of{image_->IsCmyk(), image_->color.IsLinear(), LevelsTop(), Kelvins()};
     const bool usable = ToolUsable(tool_, false);
     const AdjustSet was = MarkedOriginal();
     Hud::SlidersView v;
@@ -419,14 +433,20 @@ void App::DrawClassic()
     v.valueLeft = l.valueLeft;
     v.valueRight = l.valueRight;
     v.rowH = l.rowH;
+    if (tool_ == Tool::Color) {  // between the title and the Auto WB tab
+        const float s = DpiScale();
+        v.note = AsShotText(KelvinOf(a, of));
+        v.noteBox = D2D1::RectF(titleEnd + std::round(8 * s), l.panel.top, PanelHasAuto() ? PanelAutoRect().left - std::round(10 * s) : l.valueRight,
+                                l.panel.top + std::round(24 * s));
+    }
     for (int i = l.first; i < l.last; ++i) {
         Hud::SliderRow r;
         r.label = LabelOf(i, of.cmyk);
-        r.value = ValueOf(a, i, of);
+        r.value = i == kTemperature && !asShotReady_ ? std::wstring() : ValueOf(a, i, of);  // (a few ms after the picture)
         r.y = l.rowTop[i] + l.rowH * 0.5f;
         r.at = float(PlaceOf(a, i, of) / End(i));
         r.zero = float(ZeroOf(i, of.top) / End(i));
-        r.marked = !was.Empty() && ValueOf(was.base, i, of) != r.value;  // where the original has another
+        r.marked = !was.Empty() && ValueOf(was.base, i, of) != ValueOf(a, i, of);  // where the original has another
         r.was = float(PlaceOf(was.base, i, of) / End(i));
         // The balance's lines go from the colour a slider takes away (or its ink's light) to the one it adds.
         r.ink = i == kTemperature ? Hud::SliderInk::Temperature : i == kTint ? Hud::SliderInk::Magenta

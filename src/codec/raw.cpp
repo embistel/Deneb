@@ -15,6 +15,7 @@
 #include "codec/lens.h"
 #include "codec/rawcolor.h"
 #include "codec/xtrans_gpu.h"
+#include "adjust.h"
 #include "color.h"
 #include "util.h"
 
@@ -1966,6 +1967,99 @@ void RawSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
     RawPreviewMeta(data, size, meta);
     if (meta.exif.empty()) TiffOwnExif(data, size, 0, meta.exif);
     RawDevelopedExif(meta.exif);
+}
+
+namespace {
+// The temperature of an EXIF light source (a DNG's calibration illuminant); 0: none that has one.
+double IlluminantKelvin(int source)
+{
+    switch (source) {
+    case 3: case 17: return 2850;
+    case 2: case 14: return 4150;
+    case 1: case 4: case 9: case 18: case 20: return source == 18 ? 4874 : 5500;
+    case 10: case 19: case 21: return source == 19 ? 6774 : 6500;
+    case 11: case 22: return 7500;
+    case 12: return 6400;
+    case 13: case 23: return 5000;
+    case 15: return 3450;
+    case 24: return 3200;
+    default: return 0;
+    }
+}
+
+// The light whose white a camera's matrix (XYZ to its R G B) makes the neutral colour n.
+bool LightOfNeutral(const double m[3][3], const double n[3], WhiteBalance& wb)
+{
+    double adj[3][3];
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+            const int a = (j + 1) % 3, b = (j + 2) % 3, c = (i + 1) % 3, d = (i + 2) % 3;
+            adj[i][j] = m[a][c] * m[b][d] - m[a][d] * m[b][c];
+        }
+    const double det = m[0][0] * adj[0][0] + m[0][1] * adj[1][0] + m[0][2] * adj[2][0];
+    if (!(std::fabs(det) > 1e-9)) return false;
+    double xyz[3];
+    for (int i = 0; i < 3; ++i) xyz[i] = (adj[i][0] * n[0] + adj[i][1] * n[1] + adj[i][2] * n[2]) / det;
+    if (!(xyz[1] > 0)) return false;
+    wb = LightOfXyz(xyz);
+    return true;
+}
+}  // namespace
+
+// Of the camera's multipliers: the light a DNG's matrices make them, as the format's specification has it; else the
+// temperature they have in the camera's own table of them (Canon, Fujifilm, Pentax, Sony, OM); else LibRaw's matrix for
+// daylight. Against the numbers the cameras write themselves: the table within 0.3% (seven Canons), a DNG's matrices 3%
+// (an iPhone), the daylight matrix 3% in the middle of 22 files (Canon, Nikon, Panasonic) and 15% at most. Nothing from
+// matrices that put it far from every light (a tint past 50: the multipliers say something else), nor where the balance
+// is already in the values.
+AsShotLight RawAsShotLight(const uint8_t* data, size_t size)
+{
+    if (!RawDllPresent()) return {};
+    RawGuard g{libraw_init(0)};
+    if (!g.r || libraw_open_buffer(g.r, data, size) != LIBRAW_SUCCESS) return {};
+    const libraw_colordata_t& c = g.r->color;
+    if (c.as_shot_wb_applied || !(c.cam_mul[0] > 1e-5f && c.cam_mul[1] > 1e-5f && c.cam_mul[2] > 1e-5f)) return {};
+    const auto light = [](double kelvin, const char* from) {
+        const int k = int(std::lround(kelvin / 50.0)) * 50;
+        return k >= kAsShotMin && k <= kAsShotMax ? AsShotLight{k, from} : AsShotLight{};
+    };
+    const double n[3] = {1.0 / c.cam_mul[0], 1.0 / c.cam_mul[1], 1.0 / c.cam_mul[2]};
+    double m[3][3];
+    WhiteBalance wb;
+    const auto &one = c.dng_color[0], &two = c.dng_color[1];
+    const double k1 = IlluminantKelvin(one.illuminant), k2 = two.colormatrix[0][0] != 0 ? IlluminantKelvin(two.illuminant) : 0;
+    const char* from = "the DNG's matrices";
+    bool found = false;
+    if (g.r->idata.dng_version && k1 > 0 && one.colormatrix[0][0] != 0) {
+        double k = 5000;
+        for (int turn = 0; turn < 30; ++turn) {  // between the two by the light it is, which that says
+            const double f = k2 > 0 && k2 != k1 ? std::clamp((1 / k - 1 / k2) / (1 / k1 - 1 / k2), 0.0, 1.0) : 1.0;
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    m[i][j] = (f * one.colormatrix[i][j] + (1 - f) * two.colormatrix[i][j]) * (c.dng_levels.analogbalance[i] > 0 ? c.dng_levels.analogbalance[i] : 1.0f);
+            found = LightOfNeutral(m, n, wb) && wb.mired > 1;
+            if (!found) break;
+            k = 0.5 * (k + 1e6 / wb.mired);
+        }
+    }
+    if (!found) {
+        std::vector<std::pair<double, double>> table;  // the temperature and the red multiplier over the blue
+        for (const auto& w : c.WBCT_Coeffs)
+            if (w[0] > 0 && w[1] > 0 && w[3] > 0) table.emplace_back(w[0], std::log(w[1] / w[3]));
+        std::sort(table.begin(), table.end());
+        const double at = std::log(double(c.cam_mul[0]) / c.cam_mul[2]);
+        for (size_t i = 1; i < table.size(); ++i) {
+            const auto &a = table[i - 1], &b = table[i];
+            if (!(at >= a.second && at <= b.second) || !(b.second > a.second)) continue;  // (red's grows with the temperature)
+            const double f = (at - a.second) / (b.second - a.second);
+            return light(1e6 / (1e6 / a.first * (1 - f) + 1e6 / b.first * f), "the camera's table");
+        }
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) m[i][j] = c.cam_xyz[i][j];
+        from = "the daylight matrix";
+        found = LightOfNeutral(m, n, wb) && wb.mired > 1;
+    }
+    return found && std::fabs(wb.tint) <= 50 ? light(1e6 / wb.mired, from) : AsShotLight{};
 }
 
 } // namespace deneb

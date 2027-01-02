@@ -54,6 +54,10 @@ struct LensInput {
 // The correction the camera wrote into the file, if any (and not the identity). why: what was found, for the log.
 bool ReadLensWarp(const LensInput& in, LensWarp& warp, std::string& why);
 
+// A makernote in a CR3's timed metadata (the CTMD track's first sample; what a CR2's has beside its EXIF is in records 7
+// to 9 there): the record's TIFF structure, to the file's end. False: none.
+bool Cr3TimedMakernote(const uint8_t* file, size_t size, uint16_t record, const uint8_t*& tiff, size_t& bytes);
+
 // Catmull-Rom weights of the four taps around a position f (0..1) past the second.
 inline void CatmullRom(float f, float w[4])
 {

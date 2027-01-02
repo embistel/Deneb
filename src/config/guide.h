@@ -137,7 +137,7 @@ const GuideRow kGuide[] = {
      L"Hidden, the image has the whole window; the pointer at its top brings up the title and the buttons."},
     {kTopWindow, L"View", L"Status panel", nullptr, L"The bar at the bottom: the file, its size and format, the zoom."},
     {kTopWindow, L"View", L"Info panel", nullptr,
-     L"The file, then its camera, exposure, lens, date and XMP. A click on the GPS line opens the place in Google Maps."},
+     L"The file, its colours, how bright an HDR picture is, then camera, lens, date and XMP. A click on the GPS line opens the map."},
     {kTopWindow, nullptr, nullptr, L"Tool icons with the mouse",
      L"The icons come up at their edge of the window, the right one unless Layout has another: click one to open its tool.", L"Rest at the icons' edge"},
     {kTopWindow, nullptr, nullptr, L"File information with the mouse",
@@ -246,7 +246,9 @@ const GuideRow kGuide[] = {
      L"Drag beside the handles, Wheel over it"},
     {kTopAdjust, nullptr, nullptr, L"Colour temperature",
      L"In the colour circle, or its own slider in the classic style. It sets red, green and blue together along the colours of light, "
-     L"and shows the temperature they make: 6500K is the picture as it is, higher is warmer. With Ctrl ten steps.",
+     L"and shows the temperature they make, from the camera's own (As shot) where the file has it, else from 6500K. "
+     L"Higher is warmer. With Ctrl ten steps. "
+     L"Auto WB in the panel finds it from the parts of the picture that are nearly gray.",
      L"Wheel over the colour circle"},
     {kTopAdjust, nullptr, nullptr, L"Tone levels: type the values", nullptr, L"Middle click a handle"},
     {kTopAdjust, nullptr, nullptr, L"Classic sliders: a step", L"Brightness, tone levels and colour, with Adjust panel style on Classic. With Ctrl ten steps. Exposure moves black and white with "

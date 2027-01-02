@@ -10,6 +10,7 @@
 #include "codec/codec.h"
 #include "codec/gainmap.h"
 #include "codec/yuv420.h"
+#include "light.h"
 #include "util.h"
 
 #include <avif/avif.h>
@@ -171,6 +172,36 @@ void AvifSourceMeta(const uint8_t* data, size_t size, SourceMeta& meta)
         std::memcpy(meta.icc.data(), img->icc.data, img->icc.size);
     }
     if (img->exif.size) TakeExif(img->exif.data, img->exif.size, meta.exif);
+}
+
+void AvifLightTags(const uint8_t* data, size_t size, LightTags& tags)
+{
+    avifDecoder* dec = avifDecoderCreate();
+    if (!dec) return;
+    struct Guard { avifDecoder* d; ~Guard() { avifDecoderDestroy(d); } } guard{dec};
+    dec->strictFlags = AVIF_STRICT_DISABLED;
+    dec->ignoreExif = AVIF_TRUE;
+    dec->ignoreXMP = AVIF_TRUE;
+    dec->imageContentToDecode = AVIF_IMAGE_CONTENT_ALL;  // the gain map's metadata too (the parse decodes nothing)
+    if (avifDecoderSetIOMemory(dec, data, size) != AVIF_RESULT_OK || avifDecoderParse(dec) != AVIF_RESULT_OK) return;
+    const avifImage* img = dec->image;
+    tags.maxCll = float(img->clli.maxCLL);
+    tags.maxFall = float(img->clli.maxPALL);
+    // The mastering display's box, which libavif hands on as it is (ISO/IEC 14496-12: as HEVC's SEI message).
+    for (size_t i = 0; i < img->numProperties; ++i) {
+        const avifImageItemProperty& p = img->properties[i];
+        if (std::memcmp(p.boxtype, "mdcv", 4) || p.boxPayload.size < 24) continue;
+        uint16_t v[8];
+        for (int k = 0; k < 8; ++k) v[k] = ReadBE16(p.boxPayload.data + 2 * k);
+        SetMastering(tags, v, v + 6, ReadBE32(p.boxPayload.data + 16), ReadBE32(p.boxPayload.data + 20));
+    }
+    if (const avifGainMap* g = img->gainMap) {
+        const auto value = [](avifUnsignedFraction f) { return f.d ? float(double(f.n) / f.d) : 0.0f; };
+        tags.gainMap = true;
+        tags.gainBase = value(g->baseHdrHeadroom);
+        tags.gainAlt = value(g->alternateHdrHeadroom);
+        tags.gainFrom = "tmap item";
+    }
 }
 
 bool AvifXmp(const uint8_t* data, size_t size, std::string& xmp)

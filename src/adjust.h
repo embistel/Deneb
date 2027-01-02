@@ -102,16 +102,29 @@ struct WhiteBalance {
 constexpr int kNeutralKelvin = 6500, kKelvinMin = 2500, kKelvinMax = 50000;
 WhiteBalance WhiteBalanceOf(const Adjust& a, bool linear);
 double MiredOf(int kelvin);  // 1e6 / K, at 6500 that of no gains
+// How the temperatures read in K. R G B say how the light is changed from the one the camera balanced its picture for, and
+// where the file records that one (asShot), no change reads as it and the others as as many mireds from it: as a raw
+// converter's slider starts at the camera's number. Without it no change is 6500 K. The gains are the same either way.
+struct KelvinScale {
+    int asShot = 0;  // K; 0: not known
+    int Neutral() const { return asShot ? asShot : kNeutralKelvin; }
+    int Min() const;  // what 2500 K and 50000 K come to from there (never past 50000)
+    int Max() const;
+    double Mired(int kelvin) const;  // the WhiteBalance's for a number
+    // The number for it: on the grid its steps go by (50 K, above 7000 K 100 and so on) when it is as near to it as whole
+    // R G B come, else to 10 K. And the grid's value n steps on.
+    int Shown(double mired) const;
+    int Step(int kelvin, int n) const;
+};
+constexpr int kAsShotMin = 1500, kAsShotMax = 25000;  // (what is taken for a light a camera balances for)
+// The temperature of a light's CIE XYZ and its distance from daylight's line, as WhiteBalance counts them.
+WhiteBalance LightOfXyz(const double xyz[3]);
 // The R G B that make it, adding up to 0, not rounded (the line of the temperatures in the colour circle); false: out of
 // reach.
 bool BalanceOf(WhiteBalance wb, bool linear, double rgb[3]);
 // The nearest whole R G B for it (their common factor, which changes nothing, stays about where it is); a temperature out
 // of their reach stops at the last they can make. 6500 K without tint: R G B 0.
 void SetWhiteBalance(Adjust& a, WhiteBalance wb, bool linear);
-// The temperature as it is shown: on the grid its steps go by (50 K, above 7000 K 100 and so on) when it is as near to it
-// as whole R G B come, else to 10 K. And the grid's value n steps on.
-int ShownKelvin(double mired);
-int StepKelvin(int kelvin, int n);
 
 // A curve (C key): input 0..1 -> output 0..1 through its points, sorted by x (strictly increasing), joined by a
 // monotone cubic (no overshoot between points). Left of the first point the output is the first point's y, right
@@ -234,6 +247,15 @@ void SampleTones(const Image& img, const int* rect, ToneSamples& out);
 // The black and white points that leave the darkest and lightest `clip` part of the samples (0.001: 0.1%) beyond
 // them, all planes together, in kLevelsUnit units; false when the samples are all but flat.
 bool AutoLevels(const ToneSamples& s, double clip, int& black, int& white);
+// The Auto WB button of the colours (J): the light the picture looks to have been taken in, for SetWhiteBalance, from its
+// samples as `tones` (the curves, the levels and the tone, which come before the colours) leaves them. The bright samples
+// that are all but gray under some light say which light it was: looked for from no change and from the light of the
+// "shades of gray" (the 6-norm mean of the samples; Finlayson and Trezzi, 2004), each time among samples nearer to gray
+// under the light found so far. share: the part of the picture's light that is gray under it, 0..1. Below kGrayShare the
+// picture has little to go by (leaves, a painted wall), and only that part of the way is gone, less still across to green
+// or magenta, where few lights are. False: nothing to go by (all but black, clipped, or a gray image).
+constexpr double kGrayShare = 0.4;
+bool AutoWhiteBalance(const ToneSamples& s, const ToneMap& tones, bool linear, WhiteBalance& wb, double& share);
 
 // Auto colour (T), as the usual "find dark & light colours, snap neutral midtones": per RGB channel a curve from the
 // mean colour of the darkest 0.1% of the samples (black) to that of the lightest 0.1% (white), through the near-neutral

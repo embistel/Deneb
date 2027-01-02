@@ -112,7 +112,10 @@ magenta clockwise. Inside the ring is a white circle. `U`, the key of the hue pa
   opposite side takes it away. Warmer is towards orange, between red and yellow. Cooler is towards blue. Red, green
   and blue each go from −100 to +100: a channel is +100 on its own colour of the ring.
 - **Colour temperature**: turn the wheel over the circle. Up is warmer, a step of 50 K (larger steps above 7000 K),
-  ten with Ctrl. Right of the title stands the temperature and the tint that red, green and blue make now. See below.
+  ten with Ctrl. Right of the title stands the temperature and the tint that red, green and blue make now, and under them the
+  temperature the camera used (`As shot`), where the file has it. See below.
+- **Auto WB** (automatic white balance): finds the light the photo looks to have been taken in and sets the temperature and
+  the tint for it. See below.
 - **Hue**: press on the ring and drag it round. Every hue turns as far as the pointer goes round, from −180° to 180°.
   The mark across the ring shows the colour red becomes.
 - **Saturation**: press on the white circle inside the ring and drag it in or out. Larger is more vivid, smaller is
@@ -129,17 +132,39 @@ the centre (red–cyan, green–magenta or blue–yellow), so one channel gains 
 photo was taken in. Setting a temperature works out the three gains that turn that light into neutral white, and moving
 red, green or blue by hand changes the temperature shown. The file keeps red, green and blue only.
 
-- **6500 K, tint 0** is the photo as it is: the camera's white balance, already in its pixels. The number tells how the photo
-  is changed, not what the camera was set to.
-- A photo that is too orange, taken under lamps, needs a lower number, as 3200 K. One that is too blue, taken in the shade,
-  needs a higher one, as 7500 K.
+- **The number starts at the camera's.** A photo taken at 5150 K opens with `5150K` and `As shot` under it. That is the photo as it
+  is: the camera's white balance, already in its pixels. Two notches up it reads `5250K`, `As shot 5150K`. In the classic style
+  *As shot* stands beside the Auto WB button.
+- **Without a number in the file, 6500 K** is the photo as it is, and nothing is said of *As shot*. The adjustment is the same either
+  way; only the number differs. So the same adjustment reads differently on photos taken in different light.
+- **Which files have it**: JPEG, HEIC and the like keep the camera's number in its own part of the metadata: Canon, Nikon (with
+  automatic white balance), Panasonic and iPhone. Sony, Fujifilm and Olympus write it mostly when it was set in K by hand, and
+  editors often drop that part. Of nearly every RAW that has no number, Deneb works it out from the camera's white balance
+  values. Such a number is rounded to 50 K and can differ from another program's by some hundred K.
+- A copy that was changed in another program and kept the camera's metadata still starts at the camera's number.
+- A photo that is too orange needs a lower number, one that is too blue a higher one.
 - **Tint** goes across the temperature: positive adds magenta, negative adds green. It takes out the green of fluorescent lamps.
   With the circle, drag the point off the temperature line.
 - The line through the circle, from blue to orange, is where the temperatures without a tint lie. It is a curve: at 4000 K
-  red goes to −69, green to −18 and blue to +91. Moving only red and blue by the same amount would leave a green cast.
-- From 2500 K to 50000 K. Low temperatures need more than ±100 of a channel; the number then shows the real value, and the
+  red goes to −69, green to −18 and blue to +91 (counted from 6500 K). Moving only red and blue by the same amount would leave a green cast.
+- From 2500 K to 50000 K. Where the number starts at the camera's, the ends are as strong as these two are from 6500 K: a photo
+  taken at 5150 K goes from 2270 K to about 16500 K. Low temperatures need more than ±100 of a channel; the number then shows the real value, and the
   slider or the handle stands at its end. An image in linear light (a linear float TIFF, EXR or FITS) needs stronger gains
   for the same light, so it stops at about 3400 K.
+
+**How Auto WB decides.** It looks for the light under which as much as possible of the photo's bright area turns out nearly
+gray: a wall, paper, clouds, snow, a road.
+
+- A photo with little of that, such as one full of leaves, is corrected only part of the way, and the message says so.
+- It can be wrong where something large and bright has a pale colour of its own, such as a cream or light blue wall. Go on from
+  there with the wheel, or take it back with `Ctrl+Z`.
+- Lamplight is made neutral too. To keep some of its warmth, turn the wheel up a little afterwards.
+- With a selection it looks at the selection and changes only that.
+- It goes by the photo as the curves, the tone levels and the brightness leave it, and hue and saturation stay as they are. Press
+  it again after changing one of those.
+- It replaces red, green and blue only. Auto colour (`T`) is another thing: it stretches each channel with a curve, which changes
+  the contrast as well.
+- A CMYK image has no such button: its values are inks, not light.
 
 ![The same harbour more vivid: the circle dragged out to saturation +30](images/guide-u.webp)
 
@@ -261,6 +286,43 @@ is not touched. Settings > Colour > *Colours beyond the monitor* > *Clip* gives 
 With HDR or Auto colour management on in Windows, Windows converts the colours, and there is no profile to choose. A Display P3
 or Adobe RGB photo still shows its own colours, as far as the monitor has them. If such photos look too pale or too strong
 there, the monitor describes itself wrongly: name its colours in Monitor colours.
+
+## 10. What the info panel says of colours and light
+
+The part of the info panel (`I`) below the half-filled disc says what the file's numbers mean, and for an HDR picture how
+bright it is.
+
+| Line | What it says | Where it comes from |
+|---|---|---|
+| `Range` | SDR or HDR, and the curve from the file's numbers to light: the sRGB curve, a gamma, PQ, HLG, or linear light. scRGB counts 1.0 as 80 nits. OpenEXR, Radiance and PFM files give no scale; Deneb takes 1.0 as white | The file |
+| `Colour` | The colour profile by name and what named it (ICC profile, CICP tag, EXIF, or `no profile`), then its primaries (BT.709, which are sRGB's too, P3, Adobe RGB, BT.2020 ...) and its white point | The file |
+| `Gain map` | How many stops brighter a JPEG's or AVIF's gain map makes the picture on an HDR display, and how many of them are used here | The file |
+| `Measured` | The peak, the average, and how much of the picture is brighter than SDR white | **The pixels** |
+| `Declared` | `MaxCLL` and `MaxFALL` (the brightest pixel and the average, as the program that wrote the file gave them), the mastering display, JPEG XL's intensity target | The file |
+
+**`Measured` and `Declared` are kept apart** because they need not agree. What a file declares is a note by the program that
+wrote it, and nothing checks it: a picture edited later can still carry the old one. An AVIF screenshot of a game here declares
+1197 nits and has a pixel of 1482.
+
+How the light is counted:
+
+- **A pixel's light** is that of its brightest channel, in the picture's own primaries, as `MaxCLL` counts it (in BT.2020 for the
+  HDR picture Deneb makes with the gain map of a file that has an ICC profile). A nit is 1 cd/m².
+- **The peak** is what 99.99 % of the pixels stay under, so a few stray pixels do not set it. When the brightest pixel is well
+  above it, it is given too.
+- **SDR white** is 203 nits (BT.2408), and **a stop** is twice the light: +2 stops is 812 nits.
+- **HLG** has no fixed brightness of its own; it follows the display. Deneb counts it for one of 1000 nits, the format's
+  reference.
+- At most about 2 million pixels, spread evenly over the picture, are measured, and the picture never waits for it. In a larger
+  picture a small light can be missed, and the numbers can be off a little.
+
+**The graph** shows how the light is spread, from 10 stops below SDR white on the left: grey up to SDR white, gold above it. The
+height is the square root of the number of pixels, so that small highlights can be seen. The white line is the measured peak, the
+blue one what the file declares.
+
+An SDR picture has `Range` and `Colour` alone. A CMYK one has the profile of its inks. FITS, DICOM and other measured data have
+none of this. All of it is about the file, not about your monitor: what an SDR monitor shows of an HDR picture is toned down
+first, as the status panel says (`HDR PQ, tone-mapped`).
 
 ---
 

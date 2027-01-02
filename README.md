@@ -96,7 +96,7 @@ Every result, other PCs, memory, the integrated GPU and how it was all measured:
 
 **Colour**
 - Colour management for the monitor: colours it cannot show are fitted in rather than clipped. HDR images use full brightness with Windows HDR and are tone-mapped on an ordinary monitor.
-- Brightness, exposure, tone levels, colour temperature, a colour circle, curves and auto colour, for the image or a region, with sliders for tone and colour if preferred: [step by step](https://github.com/embistel/Deneb/blob/main/docs/color.md).
+- Brightness, exposure, tone levels, colour temperature with an automatic white balance, a colour circle, curves and auto colour, for the image or a region, with sliders for tone and colour if preferred: [step by step](https://github.com/embistel/Deneb/blob/main/docs/color.md).
 - Presets that apply the same adjustment to other images.
 
 **Saving and sorting**

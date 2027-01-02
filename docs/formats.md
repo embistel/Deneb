@@ -527,7 +527,7 @@ first. On a BT.2020 PQ test pattern the saturated patches came within 1 cd/m² o
 
 **Gain maps.** A JPEG with a gain map (Google's UltraHDR and Adobe's gain map JPEG: the map found through the MPF index
 or the GContainer directory, its values in `hdrgm` XMP or an ISO 21496-1 segment) and an AVIF with one (its `tmap`
-item, through libavif) open as their SDR picture, as before; the info panel says "gain map". On a monitor with Windows
+item, through libavif) open as their SDR picture, as before; the info panel has a `Gain map` line with its stops. On a monitor with Windows
 HDR on, the image is decoded again as its HDR rendition once the SDR picture is on screen: that picture made linear
 (through its ICC profile when it has one, else its CICP), times the map, as far as the monitor's headroom (its peak over
 its SDR white) reaches, with the picture's white at the monitor's SDR white. On an SDR monitor, or with colour
@@ -542,3 +542,14 @@ JPEGs (MPF with `hdrgm` XMP, MPF with ISO 21496-1, GContainer alone, values writ
 profile) came within 0.2 % of the formula. Those JPEGs were written here, so they check Deneb against this reading of
 the specifications, not against a phone's files. Saving one while its rendition is shown wrote the SDR picture
 (identical pixels).
+
+**The info panel's light.** The peak, the average and the graph ([what each line says](color.md#10-what-the-info-panel-says-of-colours-and-light))
+are measured beside the picture while the panel is up, from at most about 2 million pixels; the pictures read ahead get theirs
+ahead too, so going through a folder the panel has it with the picture. Checked against every pixel
+worked out with other decoders and numpy: scRGB JPEG XR and JPEG XL and PQ AVIF, JPEG XL and PNG screenshots of 3840 × 2160 had the
+peak and the average within 0.05 %, HLG JPEG XL and PNG patterns and OpenEXR files the same numbers; PQ and HLG HEIC and AVIF files
+made for it were within 0.4 % (the brightest pixel 1.1 %) of ffmpeg's decoding, and a JPEG's and an AVIF's gain map within 0.05 % of
+the formula. It took 8 to 16 ms for 8 megapixels on a 32-core Xeon, 15 to 26 ms held to 4 of its processors, and 7 to 9 ms for a PQ
+PNG of 177 megapixels. The first picture came up as fast as in 1.8.9, within
+the noise (medians with the panel on, 8 to 10 runs each: HDR AVIF 872 ms against 889, HDR PNG 325 against 325, 24-megapixel
+JPEG 190 against 183).

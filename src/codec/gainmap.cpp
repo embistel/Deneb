@@ -2,6 +2,7 @@
 // second image, its hdrgm XMP or ISO 21496-1 segment for the metadata); AVIF's tmap item through libavif (avif.cpp).
 #include "codec/gainmap.h"
 
+#include "light.h"
 #include "util.h"
 
 #include <lcms2.h>
@@ -505,6 +506,17 @@ void AddDetail(Image& img, const std::string& s)
 }
 
 }  // namespace
+
+void JpegLightTags(const uint8_t* data, size_t size, LightTags& tags)
+{
+    JpegGainMap map;
+    GainMapMeta m;
+    if (!FindJpegGainMap(data, size, map) || !JpegGainMapMeta(data, size, map, m)) return;
+    tags.gainMap = true;
+    tags.gainBase = m.baseHeadroom;
+    tags.gainAlt = m.altHeadroom;
+    tags.gainFrom = m.from;
+}
 
 void ApplyGainMap(const uint8_t* data, size_t size, FileFormat f, Image& img, const DecodeOptions& opt)
 {
