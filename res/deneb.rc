@@ -120,8 +120,8 @@ BEGIN
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,8,9,0
- PRODUCTVERSION 1,8,9,0
+ FILEVERSION 1,8,10,0
+ PRODUCTVERSION 1,8,10,0
  FILEFLAGSMASK 0x3fL
  FILEOS 0x40004L
  FILETYPE 0x1L
@@ -132,12 +132,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Luciora"
             VALUE "FileDescription", "Deneb image viewer"
-            VALUE "FileVersion", "1.8.9"
+            VALUE "FileVersion", "1.8.10"
             VALUE "InternalName", "Deneb"
             VALUE "LegalCopyright", "Copyright (c) 2026 embistel. MIT License."
             VALUE "OriginalFilename", "Deneb.exe"
             VALUE "ProductName", "Deneb"
-            VALUE "ProductVersion", "1.8.9"
+            VALUE "ProductVersion", "1.8.10"
         END
     END
     BLOCK "VarFileInfo"
