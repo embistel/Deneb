@@ -170,6 +170,7 @@ struct Image {
     // The orientation tag of its file (EXIF-style 1..8: JPEG, PNG and WebP's EXIF, TIFF's own tag), already applied
     // to the pixels: 1 when it has none (or the decoder turns the pixels by other means, as HEIF does).
     int orientation = 1;
+    int storedTurn = 1;         // ... by those other means (HEIF's irot and imir, a developed RAW), 1 none
     uint32_t page = 0;          // multi-page file (TIFF): this page, 0-based
     uint32_t pageCount = 0;     // pages in the file (0 or 1: a single page)
     // A Bayer CFA frame: the pattern of its top left 2x2 cell as shown ("RGGB" ...; empty: none), and whether its

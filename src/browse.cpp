@@ -1657,6 +1657,8 @@ void App::RunBatch(Batch& b)
                     ApplyAdjust(*img, set);
                 }
                 if (touch) xmp.SetAdjustment(b.bake ? AdjustSet{} : set, !img->IsCmyk());
+                if (hasXmp)  // other programs' areas: the file is written upright
+                    xmp.AreasAsShown(img->orientation != 1 ? img->orientation : img->storedTurn, img->width, img->height);
                 ImagePtr sized = img;
                 bool cut = false;
                 Encoding encoding(b);

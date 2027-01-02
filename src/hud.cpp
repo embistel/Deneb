@@ -2161,6 +2161,42 @@ D2D1_RECT_F Hud::TagMarker(float x, float y, const std::wstring& name, const std
     return D2D1::RectF(std::min(box.left, x - half), std::min(box.top, tip.y), std::max(box.right, x + half), std::max(box.bottom, tip.y));
 }
 
+D2D1_RECT_F Hud::TagFrame(const float r[4], const std::wstring& name, const std::wstring& label, int state, bool faint,
+                          const D2D1_RECT_F* avoid, bool handles, bool ofOthers)
+{
+    const float s = scale_, a = faint ? 0.8f : 1.0f, vw = float(renderer_->Width()), vh = float(renderer_->Height());
+    const D2D1_COLOR_F c = state == 2 ? D2D1::ColorF(1.0f, 0.9f, 0.3f, a) : state == 1 ? D2D1::ColorF(1, 1, 1, a)
+                           : ofOthers ? D2D1::ColorF(0.5f, 0.8f, 1.0f, a) : D2D1::ColorF(1.0f, 0.66f, 0.1f, a);
+    // (Sides far outside the window are put just outside it.)
+    const float x0 = std::max(r[0], -20 * s), y0 = std::max(r[1], -20 * s), x1 = std::min(r[2], vw + 20 * s), y1 = std::min(r[3], vh + 20 * s);
+    const float line = 1.5f * s, half = line / 2, gap = 2 * s, edge = 3 * s;
+    const std::wstring text = name + (label.empty() ? L"" : L"  " + label);
+    const D2D1_SIZE_F size = TextSize(text, uiTrim_.Get());
+    const float textW = std::min(size.width, 280 * s) + 2 * s, textH = std::ceil(size.height);
+    // The text above the frame; inside its top when there is no room there. None when the window is all inside it.
+    float top = y0 - gap - textH;
+    if (top < 0) top = std::max(y0, 0.0f) + gap;
+    float limit = vw - edge;
+    if (avoid && x0 < avoid->left && top < avoid->bottom && top + textH > avoid->top) limit = std::min(limit, avoid->left - edge);
+    const float left = std::max(edge, std::min(x0 - half, limit - textW));
+    const bool named = r[0] > 0 || r[1] > 0 || r[2] < vw || r[3] < vh;
+    const D2D1_RECT_F box = named ? D2D1::RectF(left, top, left + textW, top + textH) : D2D1::RectF(0, 0, 0, 0);
+    Glowing([&] {
+        Pen(c);
+        Line(D2D1::Point2F(x0 - half, y0), D2D1::Point2F(x1 + half, y0), line);
+        Line(D2D1::Point2F(x0 - half, y1), D2D1::Point2F(x1 + half, y1), line);
+        Line(D2D1::Point2F(x0, y0), D2D1::Point2F(x0, y1), line);
+        Line(D2D1::Point2F(x1, y0), D2D1::Point2F(x1, y1), line);
+        if (handles && x1 - x0 >= 20 * s && y1 - y0 >= 20 * s)
+            for (int i = 0; i < 4; ++i) {
+                const float x = i & 1 ? x1 : x0, y = i & 2 ? y1 : y0;
+                Line(D2D1::Point2F(x - 3 * s, y), D2D1::Point2F(x + 3 * s, y), 6 * s);
+            }
+        if (named) Text(text, uiTrim_.Get(), box, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, c);
+    });
+    return box;
+}
+
 void Hud::FocusFrame(float x0, float y0, float x1, float y1, bool sharp, int state)
 {
     const float s = scale_, arm = std::clamp(std::min(x1 - x0, y1 - y0) * 0.3f, 4 * s, 16 * s);

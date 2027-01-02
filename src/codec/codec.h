@@ -467,15 +467,16 @@ std::vector<ExifLine> DescribeFits(const uint8_t* data, size_t size, uint32_t pa
 // date, exposure, pixel size, windows, rescale, pixels, encoding, frames (only those it has). Never the patient's
 // name, ID or birth date. Text in the file's character set (UTF-8, ISO 8859, Korean, Chinese). codec/dicom.cpp.
 std::vector<ExifLine> DescribeDicom(const uint8_t* data, size_t size, uint32_t page);
-// Point tags kept in a FITS file: its REGION binary table (codec/fits.cpp says which and how), normalised (0..1) to
+// Tags kept in a FITS file: its REGION binary table (codec/fits.cpp says which and how), normalised (0..1) to
 // the first page as shown (rows turned over as Deneb shows them), as XmpTag is.
 struct FitsTag {
-    double x = 0, y = 0;
+    double x = 0, y = 0;  // a point, or a rectangle's centre
     std::wstring label;
+    double w = 0, h = 0;  // both 0: a point
     bool operator==(const FitsTag&) const = default;
 };
 // The file's tags (data: the whole file); w x h: that page. false: not a FITS file whose REGION table Deneb takes (none,
-// or not one of points only at the end).
+// or not one of points and upright boxes only at the end).
 bool ReadFitsTags(const uint8_t* data, size_t size, std::vector<FitsTag>& tags, uint32_t& w, uint32_t& h);
 enum class FitsTagsWrite {
     Written,  // in the file (none: its REGION table taken away), or already so

@@ -144,6 +144,11 @@ public:
     // where a press takes the tag.
     D2D1_RECT_F TagMarker(float x, float y, const std::wstring& name, const std::wstring& label, int state, bool faint,
                           const D2D1_RECT_F* avoid = nullptr, bool ofCamera = false);
+    // A rectangle tag (client px): its frame, and its number and label above its top left corner (below the edge at the
+    // window's top), in the colours of TagMarker; handles: its corners marked to be dragged; ofOthers: another
+    // program's area. Returns the text's bounds, where a press takes the tag.
+    D2D1_RECT_F TagFrame(const float r[4], const std::wstring& name, const std::wstring& label, int state, bool faint,
+                         const D2D1_RECT_F* avoid, bool handles, bool ofOthers = false);
     // Where the camera focused (client px): the corners of a frame, green; faint and white when it was not said to be sharp there.
     void FocusFrame(float x0, float y0, float x1, float y1, bool sharp, int state);
     // The point tags' panel (D): the title, a row a tag from first (its number, label and where it is), the selected

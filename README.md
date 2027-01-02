@@ -86,13 +86,13 @@ Every result, other PCs, memory, the integrated GPU and how it was all measured:
 **Window and mouse**
 - The pointer at an edge of the window brings up what belongs there: the folder's thumbnails (left), the pages or frames of the file (bottom), the measure and adjust icons (right), the file's details (top). The image stays clear otherwise.
 - Continuous frames (`V`): the images before and after joined to the one on screen, above and below or side by side, for line-scan cameras and comic books.
-- Fit to the width of the window (`W`), a navigator for zoomed-in images (`Z`), a hidden title bar (`Shift+Tab`), and a window size of your choice.
+- Fit to the width or the height of the window (`W`), a navigator for zoomed-in images (`Z`), a hidden title bar (`Shift+Tab`), and a window size of your choice.
 
 **Analysis**
 - Pixel grid with the stored values, 8 to 16 bits; single channels; the Bayer sites of a RAW or FITS frame.
 - Auto stretch, colour maps, a colour bar with a clipping warning, shaded relief.
 - Row and column profiles with their spectrum (FFT), statistics and an exact histogram of any region.
-- Point tags with names, kept in the file's metadata.
+- Point and rectangle tags with names, kept in the file's metadata. The camera's focus points are among them, on photos that record them.
 
 **Colour**
 - Colour management for the monitor: colours it cannot show are fitted in rather than clipped. HDR images use full brightness with Windows HDR and are tone-mapped on an ordinary monitor.
@@ -131,7 +131,7 @@ on the graphics card with code of its own: Fast from 150 % up, and Detailed, 5 t
 screen shows most of the detail it draws. As one looks around, a Full HD view takes Fast about 65 ms at 150 % and Detailed
 about 72 ms at 300 % on an RTX 4070 Ti.
 
-- `U` turns the upscaled view on and off, and below 300 % has it drawn by Detailed first, `G` goes round all the ways to show zoomed-in pixels. *Save resized as* and *Save to* can enlarge files with it from 200 % up.
+- `U` turns the upscaled view on and off, and below 300 % has it drawn by Detailed first, `G` goes round all the ways to show zoomed-in pixels. *Save as* and *Save to* can enlarge files with it from 150 % up.
 - The fine detail is estimated by the network, not information in the image: suitable for photos, paintings, maps and text, not for measuring or
   for medical images. The file's own pixels stay as they are, and DICOM, FITS and 16-bit images are never upscaled.
 - It is installed only if you select it in the installer; otherwise none of its files are installed and no menu shows it.

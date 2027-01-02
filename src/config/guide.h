@@ -47,7 +47,7 @@ const GuideTopic kTopics[kTopicCount] = {
      {kAdjustStyle, kLevelsClip, kFitsColor}},
     {L"Camera RAW", L"Camera RAW", nullptr, {kRawDevelop, kCameraColor, kLens}},
     {L"Measuring", L"Measure", L"Always the values in the file, whatever the stretch or the colour map shows.", {kIdCount, kIdCount, kIdCount}},
-    {L"Point tags", L"Point tags", L"Numbered marks with a short label on spots of an image, kept in the file's XMP.", {kPointTags, kIdCount, kIdCount}},
+    {L"Point tags", L"Point tags", L"Numbered marks with a short label, on spots of an image or as rectangles, kept in the file's XMP.", {kPointTags, kIdCount, kIdCount}},
     {L"Rating and colour label", L"Rating & label", L"Written into the file's XMP at once, where Lightroom and Bridge read them.",
      {kIdCount, kIdCount, kIdCount}},
     {L"Files", L"Files", nullptr, {kConfirmDelete, kEditor, kIdCount}},
@@ -228,7 +228,8 @@ const GuideRow kGuide[] = {
      L"is on the row; a click on the middle one pauses it, and plays it again.", L"Rest at the slider's edge"},
 
     {kTopSelect, nullptr, nullptr, L"Select a region",
-     L"To copy, crop, adjust, measure or save that part alone. When the right button opens the menu, hold Shift and drag.",
+     L"To copy, crop, adjust, measure or save that part alone. When the right button opens the menu, hold Shift and drag "
+     L"(with the tag tool open, that draws a rectangle tag).",
      L"Right drag, Shift+drag"},
     {kTopSelect, L"Instance", L"Select all", nullptr, nullptr},
     {kTopSelect, L"Instance", L"Copy", nullptr, L"The region or the whole image, at its own pixels, adjusted and turned as shown; in 16 bits for a program that takes them."},
@@ -284,8 +285,9 @@ const GuideRow kGuide[] = {
      L"Size, min, max, mean, deviation and histogram of the selected region, else of the image. While it is open a left drag selects."},
 
     {kTopTags, L"Measure", L"Point tags", L"Tag tool",
-     L"While it is open: click to put a tag, drag to move it, double-click to change its label, right-click to take it off, or "
-     L"Delete for the chosen one. A click in its list goes to that tag. AF, the first, is where the camera focused: a label makes it a tag."},
+     L"While it is open: click to put a tag, Shift+drag for a rectangle. Drag to move it, a rectangle by its name; its sides and "
+     L"corners size it. Double-click to change the label, right-click or Delete to take it off. A click in the list goes there. "
+     L"AF, the first, is where the camera focused: a label makes it a tag."},
     {kTopTags, L"Instance", L"Next point tag", nullptr, L"In the middle of the window, at 100 % or more."},
     {kTopTags, L"Instance", L"Previous point tag", nullptr, nullptr},
     {kTopTags, L"View", L"Show point tags and focus points", nullptr,

@@ -268,12 +268,13 @@ which, and only the tiles of the page on screen are unpacked. Tables, random gro
 are not read; the error says which it is. A `.fits.gz` opens like any gzip-wrapped file. Deneb does not save images as FITS, but it keeps point tags (`D`) in the FITS file itself,
 as the FITS way has them rather than in XMP: a REGION binary table (the ASC FITS region convention that DS9, CIAO and
 astropy's `regions` read) appended after the HDUs, a `POINT` row per tag at its pixel position (FITS convention:
-1-based, X to the right, Y up the rows as stored, so a bottom-up file's top is the high Y), each label as `TEXTn` in
+1-based, X to the right, Y up the rows as stored, so a bottom-up file's top is the high Y) or, for a rectangle, a `BOX`
+row with its centre and its full width and height in pixels, each label as `TEXTn` in
 that extension's header (`\uXXXX` for what is not ASCII). The pixels and the other HDUs are never touched: a change
 cuts the old table off the end and appends the new one, taking the last tag away takes the table away and leaves the
 file byte for byte as it was, and `EXTEND = F` becomes `T`. The rating and an adjustment kept aside stay in the
 `name.fits.xmp` sidecar, as do the tags of a `.fits.gz`, of a read-only file and of one whose REGION table is
-someone else's (other shapes than points, or not the last HDU), which is left as it is. Tags a sidecar held before go
+someone else's (other shapes than points and upright boxes, or not the last HDU), which is left as it is. Tags a sidecar held before go
 into the file at the next change. Its Explorer thumbnails (`.fit`, `.fits`, `.fts`, `.fz`, `.fits.gz`)
 are drawn as the file opens: a gray frame in the auto stretch; a colour picture with its auto colour, each colour's
 STF; a Bayer frame binned 2x2 into colour rather than debayered.

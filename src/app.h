@@ -1238,7 +1238,8 @@ private:
         bool sidecarLater = false;   // its own packet: a sidecar written after the file not looked for yet (AfterFrame)
         int rating = 0;              // 1..5 stars, 0 none, -1 rejected
         std::wstring label;          // the colour label ("Red" ...), empty: none
-        std::vector<XmpTag> tags;    // point tags
+        std::vector<XmpTag> tags;    // point tags, rectangles among them
+        mutable std::optional<std::vector<XmpArea>> areas;  // other programs' (faces), found when they are first shown
         AdjustSet kept;              // the adjustment kept in it (applied when the file is shown)
         std::vector<XmpLine> lines;  // the info panel's
         void Refresh();              // the fields above from xmp
@@ -1687,6 +1688,12 @@ private:
     // AF: where the camera focused (Image::focus) as one more tag, the first of the list. The camera's record, so it neither
     // moves nor goes; a label makes a tag of it (the file's XMP), which has its place in the list from then on.
     static constexpr int kFocusTag = -2;
+    // Other programs' areas (a face with its name) follow the tags in the list, while the tool is open: looked at, not
+    // changed. The i-th of them is tag kAreaTags - i.
+    static constexpr int kAreaTags = -10;
+    const std::vector<XmpArea>& ShownAreas() const;
+    int StoredTurn() const;                       // FileTurn, or how the decoder turned the image by other means
+    std::wstring TagText(int tag) const;          // its name and label in a line
     size_t FocusCount() const;                    // how many points of it this image has to show
     bool FocusListed(XmpTag* at = nullptr) const;  // AF is in the list, and where it is
     int TagOnFocus() const;                       // the tag standing there instead, -1 none
@@ -1694,11 +1701,24 @@ private:
     void FocusRect(const FocusPoints::Point& p, float r[4]) const;  // a point's frame (client px)
     std::wstring FocusText() const;               // what it is: "focus point", "29 focus points", "not confirmed"
     void LabelFocus();                            // asks for the label that makes a tag of AF
-    int TagRows() const;                          // the list: AF, then the tags
+    int TagRows() const;                          // the list: AF, the tags, other programs' areas
     int TagRow(int tag) const;                    // ... a tag's row in it, -1 none
     int TagOfRow(int row) const;
     bool TagSpot(int tag, XmpTag& at) const;      // a tag's or AF's place, false: there is none such
     D2D1_RECT_F focusBox_{};                      // AF's letters as last drawn
+    std::vector<D2D1_RECT_F> areaBoxes_;          // ... and other programs' areas' names
+    std::wstring SizeText(const XmpTag& t) const;  // a rectangle's, "120\u00D780" in pixels
+    // A rectangle: its frame in the window, and the sides of it at (x, y): 1 left, 2 right, 4 top, 8 bottom (of a
+    // small one 0, all of it); -1 none. ImageSides: the same sides in the image, which the view may show turned.
+    bool TagRect(const XmpTag& t, float r[4]) const;
+    int TagSidesAt(const XmpTag& t, int x, int y) const;
+    int ImageSides(const XmpTag& t, int sides) const;
+    LPCWSTR TagCursor(int x, int y) const;        // over the tags with the tool open; null: none there
+    void AddTag(const XmpTag& t);                 // put in the file's XMP, its label asked for
+    int tagSides_ = 0;               // what of a rectangle the left button holds (ImageSides), 0: all of it
+    LPCWSTR tagCursor_ = nullptr;    // the drag's
+    bool tagRect_ = false;           // the selection being drawn (selecting_) is a new tag's rectangle: tagNew_
+    int tagNew_[4]{};                // ... in pixels of the image, x0 y0 x1 y1; x1 0: nothing yet
     int tagDrag_ = -1;               // the tag the left button holds (it follows the pointer); -1 none
     bool tagMoved_ = false;          // ... and it has moved
     XmpTag tagFrom_;                 // where it was (Esc puts it back)

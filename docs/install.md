@@ -31,8 +31,8 @@ Run `DenebSetup-<version>.exe` from [Releases](https://github.com/embistel/Deneb
   frames). Either way, every `.gz` gets an "Open with Deneb" context-menu entry; a `.gz` that is not an image shows an error.
 - Explorer thumbnails are installed in both modes. Where another program (or Windows) already has a thumbnail handler for a type, it is kept unless Deneb is the default app for that type; a default set later takes effect the next time Deneb runs. JPEG, PNG and JPEG XR are the exception: Deneb's handler passes each file to Windows' own and makes the thumbnail only when Windows cannot, or when the file is HDR (a PQ / HLG PNG, a float JPEG XR), which Windows shows as its raw signal.
 - AI upscaling is optional and left out unless you tick *Also install AI upscaling* (about 15 MB more): zoomed in from 150 %
-  up, a small neural network draws what is on screen finer (`U`, or `G` step by step), and *Save resized as* and *Save to* can
-  enlarge files with it from 200 % up. It takes a fast graphics card. Left
+  up, a small neural network draws what is on screen finer (`U`, or `G` step by step), and *Save as* and *Save to* can
+  enlarge files with it from 150 % up. It takes a fast graphics card. Left
   out, Deneb installs nothing of it and its menus, keys and settings do not show it. To add it or to take it away, run
   the installer again. The Microsoft Store version comes without it.
 

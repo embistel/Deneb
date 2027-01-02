@@ -109,10 +109,10 @@ The images next to the one on screen are decoded ahead, so they appear as soon a
 | To | Do |
 |---|---|
 | Zoom at the pointer | Wheel, touchpad pinch, `+` / `−`. `Ctrl`+wheel in fine steps |
-| 100 % and back to the whole image (or to the width, after `W`) | Middle click |
+| 100 % and back to the whole image (or to what `W` fitted) | Middle click |
 | A fixed zoom | `1` 100 %, `2` 200 %, `3` 400 %, `4` 800 % … `8` 12800 % |
 | Fit the image to the window | `F`; `0`: as it opened (whole, never above 100 %) |
-| Fit the image to the width of the window | `W`. A high image begins at its top, and so do the next page and the next file. With [frames joined side by side](#continuous-frames) it fits to the height |
+| Fit the image to the width or the height of the window | `W`. A wide image fits to the width, a high one to the height; the next page and the next file fit by their own shapes. With [continuous frames](#continuous-frames) the direction of the strip decides |
 | Fit the window to the image | `Shift+F` |
 | Pan | Left drag; `Space` held; `Shift+W A S D` held |
 | See which part is on screen | `Z`: the navigator, the whole image small in a corner. Click or drag in it to move |
@@ -218,14 +218,35 @@ it is of the whole image. Point at the histogram to read how many pixels have a 
 
 ### Point tags (`D`)
 
-Tags are numbered marks with a short label, for defects, cells, stars or places to come back to.
+Tags are numbered marks with a short label, for defects, cells, stars or places to come back to. A tag is a point or a rectangle.
 
 - Press `D`, click a spot, type a label, `Enter`.
-- Drag a tag to move it, double-click it to change its label, right-click it to remove it.
-- `F3` and `Shift+F3` go from tag to tag, with the tool open or closed. A click in the list goes to that one.
+- For a rectangle, hold `Shift` and drag, then type its label.
+- Drag a tag to move it (a rectangle by its name), double-click it to change its label, right-click it to remove it.
+- Drag a side or a corner of a rectangle to change its size.
+- `F3` and `Shift+F3` go from tag to tag, with the tool open or closed. A click in the list goes to that one, a double-click changes
+  its label.
 
 They are written into the file's XMP at once, the pixels untouched (into a `.xmp` file beside it for formats that cannot hold it, into a
 region table for FITS). `Ctrl+Shift+D` hides them.
+
+Rectangles marked by other programs, such as the faces of Lightroom and digiKam, appear in light blue while the tool is open. Deneb shows
+them and does not change them.
+
+### Where the camera focused: the tag `AF`
+
+On a photo whose camera recorded where it focused, that place is the first tag of the list, `AF`, with a green frame on every focus
+point.
+
+- `F3` or a click on its row goes there at 100 %, to judge the sharpness.
+- Double-click `AF` and type a label to keep the place as an ordinary tag in the file's XMP. It takes the place of `AF` in the list.
+- `AF` itself is the camera's record: it cannot be moved or removed. `Ctrl+Shift+D` hides it with the other tags.
+
+A white frame is a spot the camera was told to focus on without the file saying that it did ("not confirmed" in the list).
+
+Canon, Sony, Fujifilm, Panasonic, Olympus and OM System cameras, the Nikon Z series and iPhones record the place. Most Nikon DSLRs
+record only the name of the viewfinder's point, and many phones nothing; there is no frame then, nor on a photo focused by hand or
+cropped.
 
 ## 8. Adjusting brightness and colour
 
@@ -254,7 +275,7 @@ Each panel with pictures from before and after: [Colour adjustment, step by step
 
 | To | Do |
 |---|---|
-| Select a region (ROI) | Right drag, or `Shift`+drag. `Ctrl+A`: all. `Esc`: clear |
+| Select a region (ROI) | Right drag, or `Shift`+drag (while the tag tool is open, that draws a rectangle tag). `Ctrl+A`: all. `Esc`: clear |
 | Copy it, or the whole image | `Ctrl+C`: at the image's own pixels, adjusted and turned as shown, and as a 16-bit PNG for programs that take one |
 | Copy what the window shows | `Ctrl+Shift+C`: at this zoom, with the colour map, grid and values, without the panels |
 | Crop | `Ctrl+X`. `Ctrl+Z` takes it back; the file is cropped only when you save |
@@ -270,11 +291,13 @@ Each panel with pictures from before and after: [Colour adjustment, step by step
 | Key | What it does |
 |---|---|
 | `Ctrl+S` | **Save** into the open file. It always asks first and says what will be written |
-| `Ctrl+Shift+S` | **Save as**: the region or the image under a new name, in the same folder |
-| `Ctrl+Shift+R` | **Save resized as**: the same with a size. `800,600` width and height, `800` the long side, `50%` a scale |
+| `Ctrl+Shift+S` | **Save as**: the region or the image under a new name, in the same folder, in its own size or another one. `Ctrl+Shift+R` opens it too |
 | `F9` | **Save to** a folder: one or many images as new files, converted, resized, with a colour preset |
 
 Deneb writes PNG, TIFF, JPH (HTJ2K), JPEG, WebP, JPEG XL and BMP. EXIF, colour profile and XMP go along, except into a BMP.
+
+**Another size** goes in the *Size* box of *Save as*: `800,600` width and height, `800` the long side, `50%` a scale. Left empty, the image
+keeps its size. For a width and a height of another shape, the dialog has crop, stretch and fit inside.
 
 **Where your changes go** is the question the dialog asks:
 
@@ -396,9 +419,9 @@ are. Up to four files are made at a time.
 - `.cbz`, `.cbr`, `.cb7` and `.cbt` open as one file of many pages. A plain `.zip`, `.rar`, `.7z` or `.tar` of pictures does too, dropped on
   the window or chosen with `Ctrl+O`.
 - `.` and `,` turn the page. **Held down**, they run through the book at up to 60 pages a second, for a quick look at all of it; release to stop.
-- `W` makes the page as wide as the window and shows it from its top. The pages after it come up the same way; `F` shows them whole again.
-- `V` joins the pages into one strip, all equally wide, to read by dragging or with `Shift+S`. View > *Next frame joined at* > *Right* puts them side by
-  side ([continuous frames](#continuous-frames)); `W` then makes each page as high as the window.
+- `V` joins the pages into one strip, all equally wide ([continuous frames](#continuous-frames)). `W` then makes each page as wide as the window, to read
+  on downwards by dragging or with `Shift+S`; `F` shows the whole page again.
+- View > *Next frame joined at* > *Right* puts the pages side by side; `W` then makes each page as high as the window.
 - `←` and `→` go to the next book in the folder, as with any file.
 - The next page keeps your zoom, and a colour adjustment holds for the whole book.
 - Archives with a password or in several volumes do not open. Pack the pictures again as `.cbz`.
@@ -417,7 +440,7 @@ From 150 % up, a neural network can draw what is on screen finer. It is there on
 installer; to add it later, run the installer again. It needs a fast graphics card.
 
 - `U` turns it on and off. Settings > View has whether it also works by itself, and how far.
-- *Save resized as* and *Save to* have *Enlarge with* for sizes of 200 % and more.
+- *Save as* and *Save to* can use it for sizes of 150 % and more: tick *With the AI upscaler, from 150 % up* in the dialog.
 - **The fine detail is estimated by the network.** It suits photos, paintings, maps and lettering. Never measure on it. DICOM, FITS and
   16-bit images are left as they are.
 
@@ -481,18 +504,18 @@ These are the keys as they come. `F1` in Deneb shows yours, and [Keyboard, mouse
 |---|---|---|---|
 | `→` `←` | Next, previous image | `Ctrl+O` | Open |
 | `↑` `↓` | Browse list | `Ctrl+S` | Save |
-| `.` `,` | Next, previous page or frame | `Ctrl+Shift+S` | Save as |
-| `P` | Play, pause | `Ctrl+Shift+R` | Save resized as |
-| Wheel, `+` `−` | Zoom | `F9` | Save to a folder |
-| `1` … `8` | 100 % … 12800 % | `F7` `F8` | Move, copy to a folder |
-| `F` `W` `0` | Fit, fit to width, reset zoom | `F2` `Delete` | Rename, delete |
-| `F11` | Full screen | `Alt+0` … `Alt+5` | Stars |
-| `R` `M` | Rotate, flip | `Alt+6` … `Alt+9` | Colour label |
-| `G` `S` | Look of zoomed-in pixels | Right drag | Select a region |
-| `Ctrl+0` … `Ctrl+4` | All channels, one channel | `Ctrl+C` `Ctrl+X` | Copy, crop |
-| `A` | Auto stretch (gray) | `Ctrl+Z` `Ctrl+Y` | Undo, redo |
-| `L` `K` `N` | Profiles, statistics | `B` `H` `J` `C` | Colour panels |
-| `D` `F3` | Point tags, next tag | `T` `E` | Auto colour, last edit again |
-| `I` `Tab` | Info panel, status panel | `Q` | Your image editor |
-| `Z` `V` `Shift+Tab` | Navigator, continuous frames, title bar | `Alt+C` | Copy the file |
-| `F1` | Help | `Esc` | One step back, then close |
+| `.` `,` | Next, previous page or frame | `Ctrl+Shift+S` `Ctrl+Shift+R` | Save as |
+| `P` | Play, pause | `F9` | Save to a folder |
+| Wheel, `+` `−` | Zoom | `F7` `F8` | Move, copy to a folder |
+| `1` … `8` | 100 % … 12800 % | `F2` `Delete` | Rename, delete |
+| `F` `W` `0` | Fit, fit to width or height, reset zoom | `Alt+0` … `Alt+5` | Stars |
+| `F11` | Full screen | `Alt+6` … `Alt+9` | Colour label |
+| `R` `M` | Rotate, flip | Right drag | Select a region |
+| `G` `S` | Look of zoomed-in pixels | `Ctrl+C` `Ctrl+X` | Copy, crop |
+| `Ctrl+0` … `Ctrl+4` | All channels, one channel | `Ctrl+Z` `Ctrl+Y` | Undo, redo |
+| `A` | Auto stretch (gray) | `B` `H` `J` `C` | Colour panels |
+| `L` `K` `N` | Profiles, statistics | `T` `E` | Auto colour, last edit again |
+| `D` `F3` | Point tags, next tag | `Q` | Your image editor |
+| `I` `Tab` | Info panel, status panel | `Alt+C` | Copy the file |
+| `Z` `V` `Shift+Tab` | Navigator, continuous frames, title bar | `Esc` | One step back, then close |
+| `F1` | Help |  | |

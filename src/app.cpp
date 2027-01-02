@@ -1136,6 +1136,7 @@ void App::FileXmp::Refresh()
     rating = xmp.Rating();
     label = xmp.Label();
     tags = xmp.Tags();
+    areas.reset();
     xmp.Adjustment(kept);
     lines = xmp.Describe();
 }
@@ -1335,6 +1336,7 @@ std::shared_ptr<const Xmp> App::SourceXmp() const
     auto out = std::make_shared<Xmp>(fx->xmp);
     out->SetAdjustment({});
     out->DropPixelFields();
+    out->AreasAsShown(StoredTurn(), SourceWidth(), SourceHeight());
     if (ShownPage() != 0) out->MapRegions([](double&, double&, double&, double&) { return false; }, 0, 0);  // the first page's
     if (out->Empty()) return nullptr;
     return out;
@@ -3454,7 +3456,28 @@ bool WriteSafely(const std::wstring& path, const Buffer& data, double from, Prog
     return WriteFileSafely(path, err, [&](const std::wstring& tmp) { return WriteWholeFile(tmp, data.data(), data.size(), err, &progress); });
 }
 
-// The regions of xmp (point tags, areas), normalised to the file as shown (sw x sh), moved into a file written of its
+// Whether a region (its centre and size, those of the part being 0..1) is in the part: a point; of an area at least a
+// quarter, which is then cut to it.
+bool Kept(double& x, double& y, double& w, double& h)
+{
+    if (!(w > 0) || !(h > 0)) return x >= 0 && y >= 0 && x <= 1 && y <= 1;
+    const double x0 = std::max(0.0, x - w / 2), x1 = std::min(1.0, x + w / 2), y0 = std::max(0.0, y - h / 2), y1 = std::min(1.0, y + h / 2);
+    if (x1 <= x0 || y1 <= y0 || (x1 - x0) * (y1 - y0) < 0.25 * w * h) return false;
+    if (x1 - x0 < w - 1e-9) x = (x0 + x1) / 2, w = x1 - x0;
+    if (y1 - y0 < h - 1e-9) y = (y0 + y1) / 2, h = y1 - y0;
+    return true;
+}
+
+// xmp for a file whose orientation tag is `tag`: other programs' areas are of the image as stored in it.
+std::shared_ptr<const Xmp> ForTag(const std::shared_ptr<const Xmp>& xmp, int tag)
+{
+    if (!xmp || tag <= 1) return xmp;
+    auto out = std::make_shared<Xmp>(*xmp);
+    out->AreasAsStored(tag);
+    return out;
+}
+
+// The regions of xmp (tags, other programs' areas), normalised to the file as shown (sw x sh), moved into a file written of its
 // part (x, y) w x h, turned by orient (EXIF-style), then cut to size's part and resized to it; those outside go. Null
 // when nothing is left of xmp.
 std::shared_ptr<const Xmp> RegionsMoved(const std::shared_ptr<const Xmp>& xmp, double sw, double sh, double x, double y, double w,
@@ -3467,7 +3490,7 @@ std::shared_ptr<const Xmp> RegionsMoved(const std::shared_ptr<const Xmp>& xmp, d
     auto out = std::make_shared<Xmp>(*xmp);
     out->MapRegions([&](double& nx, double& ny, double& nw, double& nh) {
         double px = (nx * sw - x) / w, py = (ny * sh - y) / h, rw = nw * sw / w, rh = nh * sh / h;
-        if (px < 0 || py < 0 || px > 1 || py > 1) return false;
+        if (!Kept(px, py, rw, rh)) return false;
         double qx = px, qy = py;
         switch (orient) {
         case 2: qx = 1 - px; break;
@@ -3485,7 +3508,7 @@ std::shared_ptr<const Xmp> RegionsMoved(const std::shared_ptr<const Xmp>& xmp, d
             qy = (qy * th - cy) / ch;
             rw *= tw / cw;
             rh *= th / ch;
-            if (qx < 0 || qy < 0 || qx > 1 || qy > 1) return false;
+            if (!Kept(qx, qy, rw, rh)) return false;
         }
         nx = qx, ny = qy, nw = rw, nh = rh;
         return true;
@@ -3635,6 +3658,7 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         kindOf(ext) == kindOf(ExtensionOf(source))) {
         const int tag = turnTag ? ComposeOrientation(image_->orientation, orient) : 0;
         const bool tiffFile = kindOf(ext) == L"tif";
+        const std::shared_ptr<const Xmp> xmpCopied = ForTag(xmpOut, tag ? tag : StoredTurn());
         job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
             progress.Stage(L"Copying", 0, 0.9);
             if (!WriteFileSafely(path, err, [&](const std::wstring& tmp) {
@@ -3654,9 +3678,9 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
             progress.Stage(L"Writing", 0.9, 1);
             note = tag ? L"  \u00B7  its pixels as they are, " + std::wstring(OrientationText(orient)) + L" by its orientation tag"
                        : L"  \u00B7  a copy of the file";
-            if (xmpOut) {
+            if (xmpCopied) {
                 std::string e;
-                if (!WriteXmp(path, *xmpOut, e, XmpWrite::Replace)) note += L"  \u00B7  its XMP not written: " + W(e);
+                if (!WriteXmp(path, *xmpCopied, e, XmpWrite::Replace)) note += L"  \u00B7  its XMP not written: " + W(e);
             }
             note += keptNote;
             return true;
@@ -3688,6 +3712,7 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         const uint32_t w = raw->width, h = raw->height;
         const std::wstring file = ShownFile();
         const uint32_t page = ShownPage();  // (a comic book's: a JPEG of its own)
+        const int tag = ComposeOrientation(StoredTurn(), orient);
         job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
             Buffer src, out;
             JpegCropInfo kept;
@@ -3697,7 +3722,7 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
             if (!CropJpegLossless(src.data(), src.size(), x, y, w, h, out, kept, err, orient, &progress)) return false;
             src.Clear();
             // The file's XMP came with its markers: the one of the part kept (widened to its blocks) instead.
-            const auto xmp = withAdjust(RegionsMoved(xmpBase, srcW, srcH, kept.x, kept.y, kept.w, kept.h, orient, 0, 0, 0, 0, 0, 0));
+            const auto xmp = ForTag(withAdjust(RegionsMoved(xmpBase, srcW, srcH, kept.x, kept.y, kept.w, kept.h, orient, 0, 0, 0, 0, 0, 0)), tag);
             if (!EmbedXmp(out, xmp.get(), err)) return false;
             if (!WriteSafely(path, out, 0.8, progress, err)) return false;
             note = kept.whole ? (orient == 1 ? L"  \u00B7  the JPEG as it is" : L"  \u00B7  the JPEG's own blocks") : L"  \u00B7  lossless JPEG crop";
@@ -3799,7 +3824,7 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
             cutH = uint32_t(std::lround(std::fabs(y1 - y0)));
         }
     }
-    job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
+    job.work = [=, xmpOut = ForTag(xmpOut, turnTag ? orient : 1)](Progress& progress, std::string& err, std::wstring& note) {
         SourceMeta meta;
         ReadSourceMeta(file, meta, page);
         meta.reframed = reframed;
@@ -4669,7 +4694,7 @@ INT_PTR CALLBACK TagLabelProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
     case WM_INITDIALOG: {
         SetWindowLongPtrW(dlg, DWLP_USER, lp);
         const TagAsk& a = *reinterpret_cast<const TagAsk*>(lp);
-        SetWindowTextW(dlg, (a.caption.empty() ? L"Point tag " + std::to_wstring(a.number) + L": label" : a.caption).c_str());
+        SetWindowTextW(dlg, (a.caption.empty() ? L"Tag " + std::to_wstring(a.number) + L": label" : a.caption).c_str());
         const HWND edit = GetDlgItem(dlg, kRenameEdit);
         SendMessageW(edit, EM_LIMITTEXT, 200, 0);
         SetWindowTextW(edit, a.label.c_str());
@@ -4724,6 +4749,7 @@ std::wstring SystemMessage(DWORD err)
 namespace {
 
 const wchar_t* const kFocusStays = L"AF is the camera's own record: it stays (a double-click gives it a label)";
+const wchar_t* const kAreaStays = L"Another program's area: it stays as that program keeps it";
 
 std::wstring TrimLabel(std::wstring label)
 {
@@ -4786,6 +4812,12 @@ int App::TagAt(int x, int y) const
     for (int i = n; i-- > 0;)
         if (on(i)) return i;
     if (on(kFocusTag)) return kFocusTag;
+    const std::vector<XmpArea>& areas = ShownAreas();
+    for (size_t i = 0; i < areas.size(); ++i)
+        if (const D2D1_RECT_F& b = areaBoxes_.size() == areas.size() ? areaBoxes_[i] : D2D1_RECT_F{}; x >= b.left && x < b.right && y >= b.top && y < b.bottom)
+            return kAreaTags - int(i);
+    // ... on the frame of the selected rectangle,
+    if (tagSel_ >= 0 && tagSel_ < n && (*tags)[size_t(tagSel_)].IsArea() && TagSidesAt((*tags)[size_t(tagSel_)], x, y) >= 0) return tagSel_;
     // ... or near its spot.
     const double reach = 12.0 * DpiScale();
     int found = -1;
@@ -4800,8 +4832,103 @@ int App::TagAt(int x, int y) const
         }
     };
     if (XmpTag f; FocusListed(&f)) reached(f, kFocusTag);
-    for (size_t i = 0; i < tags->size(); ++i) reached((*tags)[i], int(i));
+    for (size_t i = 0; i < tags->size(); ++i)
+        if (!(*tags)[i].IsArea()) reached((*tags)[i], int(i));
+    if (found != -1) return found;
+    // ... or on a rectangle's frame: the smallest's; then another program's.
+    double least = 9;
+    for (size_t i = 0; i < tags->size(); ++i) {
+        const XmpTag& t = (*tags)[i];
+        if (t.IsArea() && t.w * t.h < least && TagSidesAt(t, x, y) >= 0) least = t.w * t.h, found = int(i);
+    }
+    for (size_t i = 0; i < areas.size() && found == -1; ++i)
+        if (const XmpArea& a = areas[i]; TagSidesAt({a.x, a.y, L"", a.w, a.h}, x, y) >= 0) found = kAreaTags - int(i);
     return found;
+}
+
+int App::StoredTurn() const
+{
+    const Image* whole = original_ ? original_.get() : image_.get();
+    return !whole ? 1 : whole->orientation != 1 ? whole->orientation : whole->storedTurn;
+}
+
+const std::vector<XmpArea>& App::ShownAreas() const
+{
+    static const std::vector<XmpArea> kNone;
+    if (tool_ != Tool::Tag || !ToolsShown() || !image_ || currentPath_.empty() || ShownPage() != 0) return kNone;
+    const FileXmp* fx = XmpOf(ShownFile());
+    if (!fx) return kNone;
+    if (!fx->areas) fx->areas = fx->xmp.Areas(StoredTurn(), SourceWidth(), SourceHeight());
+    return *fx->areas;
+}
+
+std::wstring App::TagText(int tag) const
+{
+    if (tag == kFocusTag) return L"AF: " + FocusText();
+    if (tag <= kAreaTags) {
+        const XmpArea& a = ShownAreas()[size_t(kAreaTags - tag)];
+        return a.name.empty() ? a.type : a.name + L"  (" + a.type + L")";
+    }
+    XmpTag t;
+    if (!TagSpot(tag, t)) return {};
+    return L"Tag " + std::to_wstring(tag + 1) + L" of " + std::to_wstring(ShownTags()->size()) + (t.label.empty() ? std::wstring() : L": " + t.label);
+}
+
+bool App::TagRect(const XmpTag& t, float r[4]) const
+{
+    const double w = SourceWidth(), h = SourceHeight();
+    if (!t.IsArea() || !image_ || !w || !h) return false;
+    ImageRectToWindow((t.x - t.w / 2) * w - cropX_, (t.y - t.h / 2) * h - cropY_, (t.x + t.w / 2) * w - cropX_, (t.y + t.h / 2) * h - cropY_, r);
+    return true;
+}
+
+int App::TagSidesAt(const XmpTag& t, int x, int y) const
+{
+    float r[4];
+    if (!TagRect(t, r)) return -1;
+    const float reach = 5 * DpiScale(), px = float(x) + 0.5f, py = float(y) + 0.5f;
+    if (px < r[0] - reach || px > r[2] + reach || py < r[1] - reach || py > r[3] + reach) return -1;
+    if (r[2] - r[0] < 3 * reach && r[3] - r[1] < 3 * reach) return 0;  // small: no room for its sides and it
+    int sides = 0;
+    const float left = std::abs(px - r[0]), right = std::abs(px - r[2]), top = std::abs(py - r[1]), bottom = std::abs(py - r[3]);
+    if (std::min(left, right) <= reach) sides |= left < right ? 1 : 2;
+    if (std::min(top, bottom) <= reach) sides |= top < bottom ? 4 : 8;
+    return sides ? sides : -1;  // inside: the image's
+}
+
+int App::ImageSides(const XmpTag& t, int sides) const
+{
+    float r[4];
+    if (!TagRect(t, r)) return 0;
+    const double cx = (r[0] + r[2]) / 2, cy = (r[1] + r[3]) / 2;
+    double mx, my;
+    WindowToImage(cx, cy, mx, my);
+    int out = 0;
+    const double ends[4][2] = {{r[0], cy}, {r[2], cy}, {cx, r[1]}, {cx, r[3]}};
+    for (int i = 0; i < 4; ++i) {
+        if (!(sides & (1 << i))) continue;
+        double ix, iy;
+        WindowToImage(ends[i][0], ends[i][1], ix, iy);
+        out |= std::abs(ix - mx) > std::abs(iy - my) ? (ix < mx ? 1 : 2) : (iy < my ? 4 : 8);
+    }
+    return out;
+}
+
+LPCWSTR App::TagCursor(int x, int y) const
+{
+    const int i = TagAt(x, y);
+    if (i == -1) return nullptr;
+    if (i < 0) return IDC_HAND;  // AF, another program's: a click selects it
+    XmpTag t;
+    const D2D1_RECT_F b = size_t(i) < tagBoxes_.size() ? tagBoxes_[size_t(i)] : D2D1_RECT_F{};
+    if (!TagSpot(i, t) || !t.IsArea() || (x >= b.left && x < b.right && y >= b.top && y < b.bottom)) return IDC_SIZEALL;
+    switch (TagSidesAt(t, x, y)) {
+    case 1: case 2: return IDC_SIZEWE;
+    case 4: case 8: return IDC_SIZENS;
+    case 1 | 4: case 2 | 8: return IDC_SIZENWSE;
+    case 2 | 4: case 1 | 8: return IDC_SIZENESW;
+    default: return IDC_SIZEALL;
+    }
 }
 
 bool App::TagPress(int x, int y, bool right)
@@ -4814,15 +4941,25 @@ bool App::TagPress(int x, int y, bool right)
         Invalidate();
         return true;
     }
+    if (i <= kAreaTags) {
+        if (right) Toast(kAreaStays, 2200);
+        else tagSel_ = i;
+        Invalidate();
+        return true;
+    }
     if (i < 0) return false;
     if (!XmpEditable()) return true;
     if (right) {
         RemoveTag(i);
         return true;
     }
+    tagCursor_ = TagCursor(x, y);
     tagSel_ = tagDrag_ = i;
     tagMoved_ = false;
     tagFrom_ = (*ShownTags())[size_t(i)];
+    const D2D1_RECT_F b = size_t(i) < tagBoxes_.size() ? tagBoxes_[size_t(i)] : D2D1_RECT_F{};
+    const bool text = x >= b.left && x < b.right && y >= b.top && y < b.bottom;  // its label: all of it moves
+    tagSides_ = tagFrom_.IsArea() && !text ? ImageSides(tagFrom_, std::max(0, TagSidesAt(tagFrom_, x, y))) : 0;
     dragStart_ = POINT{x, y};
     SetCapture(hwnd_);
     Invalidate();
@@ -4834,6 +4971,31 @@ void App::TagMove(int x, int y)
     std::vector<XmpTag>* tags = ShownTags();
     if (tagDrag_ < 0 || !tags || tagDrag_ >= int(tags->size())) return;
     if (!tagMoved_ && std::abs(x - dragStart_.x) <= 2 && std::abs(y - dragStart_.y) <= 2) return;  // a click yet
+    if (tagFrom_.IsArea()) {  // a rectangle, or the sides of it held: in whole pixels, on the image
+        const double sw = SourceWidth(), sh = SourceHeight();
+        double ax, ay, bx, by;
+        WindowToImage(dragStart_.x, dragStart_.y, ax, ay);
+        WindowToImage(x, y, bx, by);
+        const double dx = bx - ax, dy = by - ay;
+        double x0 = (tagFrom_.x - tagFrom_.w / 2) * sw, x1 = (tagFrom_.x + tagFrom_.w / 2) * sw;
+        double y0 = (tagFrom_.y - tagFrom_.h / 2) * sh, y1 = (tagFrom_.y + tagFrom_.h / 2) * sh;
+        if (!tagSides_) {
+            const double w = x1 - x0, h = y1 - y0;
+            x0 = std::clamp(std::round(x0 + dx), 0.0, std::max(0.0, sw - w)), x1 = x0 + w;
+            y0 = std::clamp(std::round(y0 + dy), 0.0, std::max(0.0, sh - h)), y1 = y0 + h;
+        } else {  // (a side does not pass the one across)
+            if (tagSides_ & 1) x0 = std::clamp(std::round(x0 + dx), 0.0, std::max(0.0, x1 - 1));
+            if (tagSides_ & 2) x1 = std::clamp(std::round(x1 + dx), std::min(sw, x0 + 1), sw);
+            if (tagSides_ & 4) y0 = std::clamp(std::round(y0 + dy), 0.0, std::max(0.0, y1 - 1));
+            if (tagSides_ & 8) y1 = std::clamp(std::round(y1 + dy), std::min(sh, y0 + 1), sh);
+        }
+        XmpTag& t = (*tags)[size_t(tagDrag_)];
+        t.x = (x0 + x1) / 2 / sw, t.w = (x1 - x0) / sw;
+        t.y = (y0 + y1) / 2 / sh, t.h = (y1 - y0) / sh;
+        tagMoved_ = true;
+        Invalidate();
+        return;
+    }
     // The tag keeps where it was from the pointer when it was taken; it stays on the image.
     double fx, fy, ix, iy;
     TagToWindow(tagFrom_, fx, fy);
@@ -4862,11 +5024,13 @@ void App::TagRelease(bool cancel)
     Invalidate();
 }
 
-void App::AddTag(double nx, double ny)
+void App::AddTag(double nx, double ny) { AddTag(XmpTag{std::clamp(nx, 0.0, 1.0), std::clamp(ny, 0.0, 1.0), L""}); }
+
+void App::AddTag(const XmpTag& t)
 {
     if (!image_ || currentPath_.empty() || ShownPage() != 0 || !XmpEditable()) return;
     FileXmp& fx = XmpFor(ShownFile());
-    fx.tags.push_back({std::clamp(nx, 0.0, 1.0), std::clamp(ny, 0.0, 1.0), L""});
+    fx.tags.push_back(t);
     tagSel_ = int(fx.tags.size()) - 1;
     Invalidate();
     UpdateWindow(hwnd_);  // the marker on screen before its label is asked for
@@ -4901,11 +5065,16 @@ void App::EditTagLabel(int i, bool fresh)
         LabelFocus();
         return;
     }
+    if (i <= kAreaTags) {
+        Toast(kAreaStays, 2200);
+        return;
+    }
     std::vector<XmpTag>* tags = ShownTags();
     if (!tags || i < 0 || i >= int(tags->size()) || !XmpEditable()) return;
     tagSel_ = i;
     double x, y;
     TagToWindow((*tags)[size_t(i)], x, y);
+    if (float r[4]; TagRect((*tags)[size_t(i)], r)) y = r[3];  // (below a rectangle)
     POINT at{LONG(std::clamp(x, 0.0, double(clientW_))), LONG(std::clamp(y, 0.0, double(clientH_)))};
     ClientToScreen(hwnd_, &at);
     TagAsk ask{(*tags)[size_t(i)].label, at, i + 1};
@@ -4941,7 +5110,13 @@ void App::JumpToTag(int i)
     double x, y;
     TagToWindow(t, x, y);
     // At 100% (a large image fitted to the window shows a spot as a speck), or as near as it is; centred.
-    ZoomAt(std::max(view_.zoom, 1.0), x, y);
+    // A rectangle: all of it, when it is larger than the window at that.
+    double zoom = std::max(view_.zoom, 1.0);
+    if (float r[4]; TagRect(t, r)) {
+        const double room = 60.0 * DpiScale();
+        zoom = std::min(zoom, std::min(std::max(50.0, clientW_ - 2 * room) / (r[2] - r[0]), std::max(50.0, clientH_ - 2 * room) / (r[3] - r[1])) * view_.zoom);
+    }
+    ZoomAt(zoom, x, y);
     TagToWindow(t, x, y);
     view_.originX += std::floor(clientW_ * 0.5 - x);
     view_.originY += std::floor(clientH_ * 0.5 - y);
@@ -4954,24 +5129,18 @@ void App::StepTag(int dir)
 {
     const int rows = TagRows();
     if (!rows) {
-        Toast(L"No point tags here (D: a click puts one)", 1500);
+        Toast(L"No tags here (D: a click puts one)", 1500);
         return;
     }
     const int now = TagRow(tagSel_), next = TagOfRow(now < 0 ? (dir > 0 ? 0 : rows - 1) : ((now + dir) % rows + rows) % rows);
     JumpToTag(next);
-    if (next == kFocusTag) {
-        Toast(L"AF: " + FocusText(), 1500);
-        return;
-    }
-    const std::vector<XmpTag>& tags = *ShownTags();
-    const std::wstring& label = tags[size_t(next)].label;
-    Toast(L"Tag " + std::to_wstring(next + 1) + L" of " + std::to_wstring(tags.size()) + (label.empty() ? std::wstring() : L": " + label), 1500);
+    Toast(TagText(next), 1500);
 }
 
 int App::TagRows() const
 {
     const std::vector<XmpTag>* tags = ShownTags();
-    return (tags ? int(tags->size()) : 0) + (FocusListed() ? 1 : 0);
+    return (tags ? int(tags->size()) : 0) + (FocusListed() ? 1 : 0) + int(ShownAreas().size());
 }
 
 int App::TagRow(int tag) const
@@ -4979,18 +5148,27 @@ int App::TagRow(int tag) const
     const std::vector<XmpTag>* tags = ShownTags();
     const bool af = FocusListed();
     if (tag == kFocusTag) return af ? 0 : -1;
+    if (tag <= kAreaTags) return kAreaTags - tag < int(ShownAreas().size()) ? (af ? 1 : 0) + (tags ? int(tags->size()) : 0) + kAreaTags - tag : -1;
     return tags && tag >= 0 && tag < int(tags->size()) ? tag + (af ? 1 : 0) : -1;
 }
 
 int App::TagOfRow(int row) const
 {
     if (row < 0 || row >= TagRows()) return -1;
-    return !FocusListed() ? row : row ? row - 1 : kFocusTag;
+    const int tag = FocusListed() ? row - 1 : row, n = ShownTags() ? int(ShownTags()->size()) : 0;
+    return tag < 0 ? kFocusTag : tag < n ? tag : kAreaTags - (tag - n);
 }
 
 bool App::TagSpot(int tag, XmpTag& at) const
 {
     if (tag == kFocusTag) return FocusListed(&at);
+    if (tag <= kAreaTags) {
+        const std::vector<XmpArea>& areas = ShownAreas();
+        if (kAreaTags - tag >= int(areas.size())) return false;
+        const XmpArea& a = areas[size_t(kAreaTags - tag)];
+        at = {a.x, a.y, a.name, a.w, a.h};
+        return true;
+    }
     const std::vector<XmpTag>* tags = ShownTags();
     if (!tags || tag < 0 || tag >= int(tags->size())) return false;
     at = (*tags)[size_t(tag)];
@@ -5023,7 +5201,28 @@ void App::DrawTags()
     const D2D1_RECT_F panel = ToolPanelRect();  // the labels keep out of the open panel
     tagBoxes_.assign(tags->size(), D2D1::RectF(0, 0, 0, 0));
     const float margin = 60.0f * DpiScale();
+    const auto away = [&](const float r[4]) { return r[2] < -margin || r[3] < -margin || r[0] > clientW_ + margin || r[1] > clientH_ + margin; };
+    // Other programs' areas, under the tags: the selected one and the one under the pointer last.
+    const std::vector<XmpArea>& areas = ShownAreas();
+    areaBoxes_.assign(areas.size(), D2D1::RectF(0, 0, 0, 0));
+    for (int pass = 0; pass < 2; ++pass)
+        for (size_t i = 0; i < areas.size(); ++i) {
+            const XmpArea& a = areas[i];
+            const int is = kAreaTags - int(i), state = is == tagSel_ ? 2 : is == tagHot_ ? 1 : 0;
+            float r[4];
+            if ((state != 0) != (pass == 1) || !TagRect({a.x, a.y, L"", a.w, a.h}, r) || away(r)) continue;
+            areaBoxes_[i] = hud_.TagFrame(r, a.name.empty() ? a.type : a.name, L"", state, false, &panel, false, true);
+        }
     const auto draw = [&](size_t i) {
+        if (float r[4]; TagRect((*tags)[i], r)) {
+            if (away(r)) return;
+            const int state = int(i) == tagSel_ ? 2 : int(i) == tagHot_ ? 1 : 0;
+            std::wstring label = (*tags)[i].label;
+            if (int(i) == tagDrag_ && tagSides_ && tagMoved_)  // its size, while it changes
+                label += (label.empty() ? L"" : L"  ") + SizeText((*tags)[i]);
+            tagBoxes_[i] = hud_.TagFrame(r, std::to_wstring(i + 1), label, state, !open && state == 0, open ? &panel : nullptr, open && state == 2);
+            return;
+        }
         double x, y;
         if (!TagToWindow((*tags)[i], x, y) || x < -margin || y < -margin || x > clientW_ + margin || y > clientH_ + margin) return;
         const int state = int(i) == tagSel_ ? 2 : int(i) == tagHot_ ? 1 : 0;
@@ -5053,6 +5252,17 @@ void App::DrawTags()
     if (tagHot_ >= 0 && tagHot_ < int(tags->size()) && tagHot_ != tagSel_) draw(size_t(tagHot_));
     if (tagSel_ >= 0 && tagSel_ < int(tags->size())) draw(size_t(tagSel_));
     if (tagHot_ == kFocusTag || tagSel_ == kFocusTag) drawFocus();
+    if (selecting_ && tagRect_ && tagNew_[2]) {  // the one being drawn
+        float r[4];
+        ImageRectToWindow(tagNew_[0], tagNew_[1], tagNew_[2], tagNew_[3], r);
+        hud_.TagFrame(r, std::to_wstring(tags->size() + 1), std::to_wstring(tagNew_[2] - tagNew_[0]) + L"\u00D7" + std::to_wstring(tagNew_[3] - tagNew_[1]),
+                      2, false, &panel, false);
+    }
+}
+
+std::wstring App::SizeText(const XmpTag& t) const
+{
+    return std::to_wstring(std::lround(t.w * SourceWidth())) + L"\u00D7" + std::to_wstring(std::lround(t.h * SourceHeight()));
 }
 
 size_t App::FocusCount() const
@@ -5087,7 +5297,7 @@ int App::TagOnFocus() const
     const std::vector<XmpTag>* tags = ShownTags();
     if (!tags || tags->empty() || !FocusSpot(f)) return -1;
     for (size_t i = 0; i < tags->size(); ++i)
-        if (std::abs((*tags)[i].x - f.x) < 2e-4 && std::abs((*tags)[i].y - f.y) < 2e-4) return int(i);
+        if (!(*tags)[i].IsArea() && std::abs((*tags)[i].x - f.x) < 2e-4 && std::abs((*tags)[i].y - f.y) < 2e-4) return int(i);
     return -1;
 }
 
@@ -5175,16 +5385,16 @@ void App::DrawTagPanel()
     const std::vector<XmpTag>* tags = ShownTags();
     const size_t n = tags ? tags->size() : 0;
     const int rows = TagRows(), onFocus = TagOnFocus();
-    const bool af = rows > int(n);
-    v.title = L"Point tags" + (rows ? L" \u00B7 " + (af ? std::wstring(n ? L"AF + " : L"AF") : std::wstring()) + (n ? std::to_wstring(n) : L"") : std::wstring());
+    const bool af = FocusListed();
+    v.title = L"Tags" + (af || n ? L" \u00B7 " + (af ? std::wstring(n ? L"AF + " : L"AF") : std::wstring()) + (n ? std::to_wstring(n) : L"") : std::wstring());
     if (ShownPage() != 0) v.title += L" (of page 1)";
     for (int row = 0; row < rows; ++row) {
         const int i = TagOfRow(row);
         XmpTag t;
         if (!TagSpot(i, t)) break;
-        v.names.push_back(i == kFocusTag ? L"AF" : std::to_wstring(i + 1));
-        v.labels.push_back(i == kFocusTag ? FocusText() : i == onFocus ? t.label + L"  (AF)" : t.label);
-        v.where.push_back(L"(" + std::to_wstring(int(std::floor(t.x * SourceWidth()))) + L", " +
+        v.names.push_back(i == kFocusTag ? L"AF" : i <= kAreaTags ? L"\u00B7" : std::to_wstring(i + 1));
+        v.labels.push_back(i == kFocusTag ? FocusText() : i <= kAreaTags ? TagText(i) : i == onFocus ? t.label + L"  (AF)" : t.label);
+        v.where.push_back(t.IsArea() ? SizeText(t) : L"(" + std::to_wstring(int(std::floor(t.x * SourceWidth()))) + L", " +
                           std::to_wstring(int(std::floor(t.y * SourceHeight()))) + L")");
     }
     v.first = TagRowFirst();
@@ -5194,7 +5404,8 @@ void App::DrawTagPanel()
     v.rowH = std::round(kTagRowH * s);
     v.hintTop = v.box.bottom - std::round(10 * s) - std::round(kTagHintH * s);
     v.hint = tagSel_ == kFocusTag && af ? L"AF: where the camera focused\nDouble-click: a label makes it a tag\nF3: next"
-                                        : L"Click the image: a tag there\nDrag: move \u00B7 right-click: remove\nDouble-click: label \u00B7 F3: next";
+             : tagSel_ <= kAreaTags ? L"Another program's area:\nit stays as that program keeps it\nF3: next"
+                                    : L"Click: a point \u00B7 Shift+drag: a rectangle\nDrag: move, size \u00B7 right-click: remove\nDouble-click: label \u00B7 F3: next";
     hud_.TagList(v);
 }
 
@@ -11161,7 +11372,11 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
                     }
                     names += (names.empty() ? L"" : L", ") + t.label;
                 }
-                xmp += line(L"Tags", (af.empty() ? af : af + L" + ") + std::to_wstring(fx->tags.size()) + (fx->tags.size() == 1 ? L" point" : L" points") +
+                const size_t rects = size_t(std::count_if(fx->tags.begin(), fx->tags.end(), [](const XmpTag& t) { return t.IsArea(); }));
+                const size_t points = fx->tags.size() - rects;
+                std::wstring count = points ? std::to_wstring(points) + (points == 1 ? L" point" : L" points") : std::wstring();
+                if (rects) count += (points ? L", " : L"") + std::to_wstring(rects) + (rects == 1 ? L" rectangle" : L" rectangles");
+                xmp += line(L"Tags", (af.empty() ? af : af + L" + ") + count +
                                          (names.empty() ? L"" : L"  (" + names + L")"));
             }
             if (!fx->kept.Empty()) {
@@ -12689,6 +12904,7 @@ void App::DoCommand(uint32_t id)
         // D open with a tag selected: that tag (never the file).
         if (tool_ == Tool::Tag && ToolsShown() && tagSel_ >= 0 && ShownTags() && tagSel_ < int(ShownTags()->size())) RemoveTag(tagSel_);
         else if (tool_ == Tool::Tag && ToolsShown() && tagSel_ == kFocusTag && FocusListed()) Toast(kFocusStays, 2200);
+        else if (tool_ == Tool::Tag && ToolsShown() && tagSel_ <= kAreaTags && TagRow(tagSel_) >= 0) Toast(kAreaStays, 2200);
         else if (Picked()) DeletePicked();
         else DeleteCurrent();
         break;
@@ -12696,7 +12912,10 @@ void App::DoCommand(uint32_t id)
     case IDC_TAG_PREV: StepTag(-1); break;
     case IDC_CANCEL:
         if (tagDrag_ >= 0) TagRelease(true);
-        else if (helpPage_) helpPage_ = 0;
+        else if (selecting_ && tagRect_) {  // a rectangle being drawn: none
+            tagRect_ = false;
+            ReleaseCapture();
+        } else if (helpPage_) helpPage_ = 0;
         else if (slider_.infoHeld) {
             LetGo(SliderKind::Info);
             slider_.spent = SliderKind::Info;
@@ -14692,7 +14911,9 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         if (msg == WM_LBUTTONDOWN && InfoPress(x, y)) return 0;  // the info panel's rating, or its GPS place
         if (navDrag_) return 0;
         if (msg == WM_LBUTTONDOWN ? NavigatorPress(x, y) : NavigatorAt(x, y)) return 0;
-        if (TagPress(x, y, msg == WM_RBUTTONDOWN)) return 0;  // D: a tag's marker
+        // D: a tag's marker; Shift+drag draws a rectangle there, whatever is under it.
+        const bool tagRect = msg == WM_LBUTTONDOWN && (wp & MK_SHIFT) && tool_ == Tool::Tag && ToolsShown() && !currentPath_.empty();
+        if (!tagRect && TagPress(x, y, msg == WM_RBUTTONDOWN)) return 0;
         if (ColorBarPress(x, y, msg == WM_RBUTTONDOWN)) return 0;  // View > Colour map > Display colour map's bar
         if (msg == WM_LBUTTONDOWN && !(wp & MK_SHIFT) && MeasurePress(x, y)) return 0;  // L, K: the line
         // [Mouse] RButton=Menu: a right click on the image opens the menu as it is let go, instead of a selection.
@@ -14713,7 +14934,9 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             roiAx_ = std::clamp(ix, 0, int(image_->FullWidth()) - 1);
             roiAy_ = std::clamp(iy, 0, int(image_->FullHeight()) - 1);
             selecting_ = true;
-            hasRoi_ = false;
+            tagRect_ = tagRect;
+            tagNew_[2] = 0;
+            if (!tagRect) hasRoi_ = false;
         } else {
             panning_ = true;
             // D: a click on the image (no drag) puts a tag there; a drag pans, as ever.
@@ -14770,7 +14993,11 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             ScreenToImage(x, y, ix, iy);
             ix = std::clamp(ix, 0, int(image_->FullWidth()) - 1);
             iy = std::clamp(iy, 0, int(image_->FullHeight()) - 1);
-            if (std::abs(x - dragStart_.x) > 2 || std::abs(y - dragStart_.y) > 2) {
+            const int drawn[4] = {std::min(roiAx_, ix), std::min(roiAy_, iy), std::max(roiAx_, ix) + 1, std::max(roiAy_, iy) + 1};
+            if (std::abs(x - dragStart_.x) <= 2 && std::abs(y - dragStart_.y) <= 2) {
+            } else if (tagRect_) {
+                std::copy(drawn, drawn + 4, tagNew_);
+            } else {
                 hasRoi_ = true;
                 roiX0_ = std::min(roiAx_, ix);
                 roiY0_ = std::min(roiAy_, iy);
@@ -14860,13 +15087,18 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             const bool click = panning_ && !keyPan_ && msg == WM_LBUTTONUP && std::abs(GET_X_LPARAM(lp) - dragStart_.x) <= 3 &&
                                std::abs(GET_Y_LPARAM(lp) - dragStart_.y) <= 3;
             tagClick_ = false;
+            const bool rect = selecting_ && tagRect_ && tagNew_[2] && image_;  // D: a rectangle drawn
+            const double rx = (tagNew_[0] + tagNew_[2]) / 2.0 + cropX_, ry = (tagNew_[1] + tagNew_[3]) / 2.0 + cropY_;
+            tagRect_ = false;
             if (panning_) LogPan();
             panning_ = selecting_ = false;
             const POINT end = NearEdge(POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}, false);
             slider_.spent = end.x < 0 ? SliderKind::None : SliderAtEdge(end.x, end.y);  // (a drag that ended there asks for nothing)
             ReleaseCapture();
             Invalidate();
-            if (tagClick) AddTag(tagClickX_, tagClickY_);
+            if (rect) AddTag(XmpTag{rx / SourceWidth(), ry / SourceHeight(), L"", double(tagNew_[2] - tagNew_[0]) / SourceWidth(),
+                                    double(tagNew_[3] - tagNew_[1]) / SourceHeight()});
+            else if (tagClick) AddTag(tagClickX_, tagClickY_);
             else if (click && StripPans())  // a frame beside the one on screen: it is that from now on
                 if (const int on = StripFrameAt(int(dragStart_.x), int(dragStart_.y)); on >= 0) StripGo(on);
         }
@@ -14986,12 +15218,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 SetCursor(LoadCursorW(nullptr, IDC_HAND));
                 return TRUE;
             }
-            if (idle && tool_ == Tool::Tag && ToolsShown() && TagAt(p.x, p.y) == kFocusTag) {  // AF: a click selects it
-                SetCursor(LoadCursorW(nullptr, IDC_HAND));
-                return TRUE;
-            }
-            if (tagDrag_ >= 0 || (idle && tool_ == Tool::Tag && ToolsShown() && TagAt(p.x, p.y) >= 0)) {  // D: a tag moves
-                SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+            // D: a tag moves, a rectangle's sides too (with Shift a new one is drawn).
+            if (const LPCWSTR c = tagDrag_ >= 0 ? (tagCursor_ ? tagCursor_ : IDC_SIZEALL)
+                                  : idle && tool_ == Tool::Tag && ToolsShown() && GetKeyState(VK_SHIFT) >= 0 ? TagCursor(p.x, p.y) : nullptr) {
+                SetCursor(LoadCursorW(nullptr, c));
                 return TRUE;
             }
             if (measureDrag_ || (idle && IsMeasure(tool_) && ToolsShown() && !InToolPanel(p.x, p.y) && ColorBarHit(p.x, p.y) < 0)) {

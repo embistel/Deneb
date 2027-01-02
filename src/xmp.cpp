@@ -229,6 +229,20 @@ void SetField(pugi::xml_node s, const char* uri, const char* preferred, const ch
     s.append_attribute((PrefixFor(s, uri, preferred) + ":" + local).c_str()) = v.c_str();
 }
 
+void DropField(pugi::xml_node s, const char* uri, const char* local)
+{
+    for (pugi::xml_attribute a = s.first_attribute(); a;) {
+        const pugi::xml_attribute next = a.next_attribute();
+        if (Is(a, s, uri, local)) s.remove_attribute(a);
+        a = next;
+    }
+    for (pugi::xml_node c = s.first_child(); c;) {
+        const pugi::xml_node next = c.next_sibling();
+        if (Is(c, uri, local)) s.remove_child(c);
+        c = next;
+    }
+}
+
 // The items of an array property (its rdf:Bag or rdf:Seq).
 std::vector<pugi::xml_node> ItemsOf(pugi::xml_node e)
 {
@@ -258,7 +272,37 @@ bool AreaOf(pugi::xml_node li, double& x, double& y, double& w, double& h)
     y = std::atof(sy.c_str());
     w = std::atof(Field(s, kNsArea, "w").c_str());
     h = std::atof(Field(s, kNsArea, "h").c_str());
+    if (!std::isfinite(w) || !(w > 0)) w = 0;
+    if (!std::isfinite(h) || !(h > 0)) h = 0;
     return std::isfinite(x) && std::isfinite(y);
+}
+// An area cut to the image; false when none of it is on it.
+bool CutArea(double& x, double& y, double& w, double& h)
+{
+    const double x0 = std::clamp(x - w / 2, 0.0, 1.0), x1 = std::clamp(x + w / 2, 0.0, 1.0);
+    const double y0 = std::clamp(y - h / 2, 0.0, 1.0), y1 = std::clamp(y + h / 2, 0.0, 1.0);
+    if (!(x1 > x0) || !(y1 > y0)) return false;
+    if (x0 != x - w / 2 || x1 != x + w / 2) x = (x0 + x1) / 2, w = x1 - x0;
+    if (y0 != y - h / 2 || y1 != y + h / 2) y = (y0 + y1) / 2, h = y1 - y0;
+    return true;
+}
+// An area another program found: it says what it is of (mwg-rs:Type: Face, Pet, Focus, BarCode).
+bool OfOthers(pugi::xml_node li, double w, double h) { return (w > 0 || h > 0) && !Field(StructOf(li), kNsMwgRs, "Type").empty(); }
+// The tag a region is: a point, or an area without a Type (cut to the image); false when it is none (see Tags).
+bool TagOf(pugi::xml_node li, XmpTag& t)
+{
+    double x, y, w = 0, h = 0;
+    if (!AreaOf(li, x, y, w, h) || OfOthers(li, w, h)) return false;
+    if (!(w > 0) != !(h > 0) || std::atof(Field(StructOf(Child(StructOf(li), kNsMwgRs, "Area")), kNsArea, "d").c_str()) > 0) return false;  // a circle
+    t = {};
+    t.label = Utf8ToWide(Field(StructOf(li), kNsMwgRs, "Name"));
+    if (w > 0) {
+        if (!CutArea(x, y, w, h)) return false;
+        t.w = w, t.h = h;
+    }
+    t.x = std::clamp(x, 0.0, 1.0);
+    t.y = std::clamp(y, 0.0, 1.0);
+    return true;
 }
 std::string Number(double v, int decimals)
 {
@@ -270,6 +314,22 @@ std::string Number(double v, int decimals)
         if (s.back() == '.') s.pop_back();
     }
     return s == "-0" ? "0" : s;
+}
+// A region's place changed, and the size of the image its regions are of (when they say it).
+void PutArea(pugi::xml_node li, double x, double y, double w, double h)
+{
+    const pugi::xml_node area = StructOf(Child(StructOf(li), kNsMwgRs, "Area"));
+    SetField(area, kNsArea, "stArea", "x", Number(x, 9));
+    SetField(area, kNsArea, "stArea", "y", Number(y, 9));
+    if (w > 0 || !Field(area, kNsArea, "w").empty()) SetField(area, kNsArea, "stArea", "w", Number(w, 9));
+    if (h > 0 || !Field(area, kNsArea, "h").empty()) SetField(area, kNsArea, "stArea", "h", Number(h, 9));
+}
+void SetRegionDims(pugi::xml_node regions, uint32_t w, uint32_t h)
+{
+    const pugi::xml_node dims = Child(StructOf(regions), kNsMwgRs, "AppliedToDimensions");
+    if (!dims) return;
+    SetField(StructOf(dims), kNsDim, "stDim", "w", std::to_string(w));
+    SetField(StructOf(dims), kNsDim, "stDim", "h", std::to_string(h));
 }
 // "2024-05-01T12:34:56+09:00" as "2024-05-01 12:34:56 +09:00".
 std::wstring DateText(const std::string& s)
@@ -792,12 +852,11 @@ std::vector<XmpLine> Xmp::Describe() const
     addText(L"Derived", DerivedText(rdf));
     addText(L"Develop", DevelopText(rdf));
     addText(L"Origin", OriginText(rdf));
-    // Named regions with an area (faces, pets, ...): the points are Deneb's tags, shown apart.
+    // Other programs' named regions (faces, pets, ...): the rest are Deneb's tags, shown apart.
     if (Found f = FindProp(rdf, kNsMwgRs, "Regions"); f.elem) {
         std::vector<std::string> names;
         for (const pugi::xml_node li : RegionItems(f.elem)) {
-            double x, y, w = 0, h = 0;
-            if (AreaOf(li, x, y, w, h) && w <= 0 && h <= 0) continue;
+            if (XmpTag t; TagOf(li, t)) continue;
             if (std::string n = Field(StructOf(li), kNsMwgRs, "Name"); !n.empty()) names.push_back(std::move(n));
         }
         add(L"Regions", Join(names, ", "));
@@ -836,20 +895,13 @@ void Xmp::MapRegions(const std::function<bool(double& x, double& y, double& w, d
             li.parent().remove_child(li);
             continue;
         }
-        const pugi::xml_node area = StructOf(Child(StructOf(li), kNsMwgRs, "Area"));
-        SetField(area, kNsArea, "stArea", "x", Number(x, 9));
-        SetField(area, kNsArea, "stArea", "y", Number(y, 9));
-        if (rw > 0 || !Field(area, kNsArea, "w").empty()) SetField(area, kNsArea, "stArea", "w", Number(rw, 9));
-        if (rh > 0 || !Field(area, kNsArea, "h").empty()) SetField(area, kNsArea, "stArea", "h", Number(rh, 9));
+        PutArea(li, x, y, rw, rh);
     }
     if (RegionItems(f.elem).empty()) {
         RemoveProp(rdf, kNsMwgRs, "Regions");
         return;
     }
-    if (const pugi::xml_node dims = Child(StructOf(f.elem), kNsMwgRs, "AppliedToDimensions")) {
-        SetField(StructOf(dims), kNsDim, "stDim", "w", std::to_string(w));
-        SetField(StructOf(dims), kNsDim, "stDim", "h", std::to_string(h));
-    }
+    SetRegionDims(f.elem, w, h);
 }
 
 void Xmp::DropPixelFields()
@@ -960,25 +1012,135 @@ std::vector<XmpTag> Xmp::Tags() const
     pugi::xml_node rdf = FindRdf(*doc_);
     Found f = rdf ? FindProp(rdf, kNsMwgRs, "Regions") : Found{};
     if (!f.elem) return out;
+    for (const pugi::xml_node li : RegionItems(f.elem))
+        if (XmpTag t; TagOf(li, t)) out.push_back(std::move(t));
+    return out;
+}
+
+namespace {
+// How the image as stored, which an area of another program is of, is turned to be the one shown (w x h): 1 not at
+// all, 0 not known. orientation: as the file says (1: it does not, or there is no turn).
+int AreaTurn(pugi::xml_node li, uint32_t dimW, uint32_t dimH, int orientation, uint32_t w, uint32_t h)
+{
+    // Lightroom gives the turn with the area (radians, -pi / 2: orientation 6), and the size as shown.
+    const std::string rotation = Field(StructOf(li), kNsMwgRs, "Rotation");
+    const auto like = [&](double a, double b) { return std::abs(a / b * h / w - 1) < 0.02; };
+    if (orientation > 1) {
+        if (rotation.empty() && dimW && dimH && orientation >= 5 && like(dimW, dimH) && !like(dimH, dimW)) return 1;  // as shown
+        return orientation;
+    }
+    if (const double r = std::atof(rotation.c_str()); std::abs(r) > 0.1)
+        return std::abs(std::abs(r) - 1.5708) < 0.1 ? (r < 0 ? 6 : 8) : std::abs(std::abs(r) - 3.1416) < 0.1 ? 3 : 0;
+    return dimW && dimH && !like(dimW, dimH) ? 0 : 1;
+}
+// Orientation o of a w x h image, its sizes normalised: an area's place as stored to the one shown, and back.
+void TurnArea(int o, bool back, double& x, double& y, double& w, double& h)
+{
+    double nx = x, ny = y;
+    (back ? OrientedToImage : ImageToOriented)(o, 1, 1, x, y, nx, ny);
+    x = nx, y = ny;
+    if (OrientationSwaps(o)) std::swap(w, h);
+}
+} // namespace
+
+std::vector<XmpArea> Xmp::Areas(int orientation, uint32_t w, uint32_t h) const
+{
+    std::vector<XmpArea> out;
+    const pugi::xml_node rdf = FindRdf(*doc_);
+    const Found f = rdf ? FindProp(rdf, kNsMwgRs, "Regions") : Found{};
+    if (!f.elem || !w || !h) return out;
+    uint32_t dimW = 0, dimH = 0;
+    if (!RegionDims(rdf, dimW, dimH)) dimW = dimH = 0;
     for (const pugi::xml_node li : RegionItems(f.elem)) {
-        double x, y, w = 0, h = 0;
-        if (!AreaOf(li, x, y, w, h) || w > 0 || h > 0) continue;
-        out.push_back({std::clamp(x, 0.0, 1.0), std::clamp(y, 0.0, 1.0), Utf8ToWide(Field(StructOf(li), kNsMwgRs, "Name"))});
+        XmpArea a;
+        if (!AreaOf(li, a.x, a.y, a.w, a.h) || !(a.w > 0) || !(a.h > 0) || !OfOthers(li, a.w, a.h)) continue;
+        a.type = Utf8ToWide(Field(StructOf(li), kNsMwgRs, "Type"));
+        const int turn = AreaTurn(li, dimW, dimH, orientation, w, h);
+        if (!turn || a.type == L"Focus" || !CutArea(a.x, a.y, a.w, a.h)) continue;
+        TurnArea(turn, false, a.x, a.y, a.w, a.h);
+        a.name = Utf8ToWide(Field(StructOf(li), kNsMwgRs, "Name"));
+        out.push_back(std::move(a));
     }
     return out;
+}
+
+void Xmp::AreasAsShown(int orientation, uint32_t w, uint32_t h)
+{
+    const pugi::xml_node rdf = FindRdf(*doc_);
+    const Found f = rdf ? FindProp(rdf, kNsMwgRs, "Regions") : Found{};
+    if (!f.elem || !w || !h) return;
+    uint32_t dimW = 0, dimH = 0;
+    if (!RegionDims(rdf, dimW, dimH)) dimW = dimH = 0;
+    bool any = false;
+    for (const pugi::xml_node li : RegionItems(f.elem)) {
+        double x, y, rw = 0, rh = 0;
+        if (!AreaOf(li, x, y, rw, rh) || !OfOthers(li, rw, rh)) continue;
+        const int turn = AreaTurn(li, dimW, dimH, orientation, w, h);
+        any = true;
+        if (turn > 1) {
+            TurnArea(turn, false, x, y, rw, rh);
+            PutArea(li, x, y, rw, rh);
+        }
+        if (turn) DropField(StructOf(li), kNsMwgRs, "Rotation");
+    }
+    if (any) SetRegionDims(f.elem, w, h);
+}
+
+void Xmp::AreasAsStored(int orientation)
+{
+    const pugi::xml_node rdf = FindRdf(*doc_);
+    const Found f = rdf ? FindProp(rdf, kNsMwgRs, "Regions") : Found{};
+    if (!f.elem || orientation <= 1) return;
+    bool any = false;
+    for (const pugi::xml_node li : RegionItems(f.elem)) {
+        double x, y, rw = 0, rh = 0;
+        if (!AreaOf(li, x, y, rw, rh) || !OfOthers(li, rw, rh)) continue;
+        TurnArea(orientation, true, x, y, rw, rh);
+        PutArea(li, x, y, rw, rh);
+        any = true;
+    }
+    uint32_t w = 0, h = 0;
+    if (any && OrientationSwaps(orientation) && RegionDims(rdf, w, h)) SetRegionDims(f.elem, h, w);  // (the image as stored, as they are)
 }
 
 void Xmp::SetTags(const std::vector<XmpTag>& tags, uint32_t w, uint32_t h)
 {
     pugi::xml_node rdf = FindRdf(*doc_);
     Found f = FindProp(rdf, kNsMwgRs, "Regions");
-    // The regions that are not points stay, copied in front of the tags.
-    std::vector<pugi::xml_node> keep;
+    // The regions that are no tags stay, copied in front of them.
+    std::vector<pugi::xml_node> keep, had;
+    std::vector<XmpTag> was;
+    bool others = false;
     if (f.elem)
         for (const pugi::xml_node li : RegionItems(f.elem)) {
             double x, y, rw = 0, rh = 0;
-            if (!AreaOf(li, x, y, rw, rh) || rw > 0 || rh > 0) keep.push_back(li);
+            others |= AreaOf(li, x, y, rw, rh) && OfOthers(li, rw, rh);
+            if (XmpTag t; TagOf(li, t)) had.push_back(li), was.push_back(std::move(t));
+            else keep.push_back(li);
         }
+    // The region each tag had: the one of the same place and label; then, the label or the place changed, the one with
+    // the other still; then the one left over when a single tag is too (it was moved, and has no label).
+    std::vector<size_t> from(tags.size(), SIZE_MAX);
+    std::vector<char> taken(was.size(), 0);
+    const auto same = [](const XmpTag& a, const XmpTag& b) {
+        return std::abs(a.x - b.x) < 2e-9 && std::abs(a.y - b.y) < 2e-9 && std::abs(a.w - b.w) < 2e-9 && std::abs(a.h - b.h) < 2e-9;
+    };
+    size_t left = tags.size(), over = had.size();
+    for (int pass = 0; pass < 4; ++pass) {
+        if (pass == 3 && (left != 1 || over != 1)) break;
+        for (size_t i = 0; i < tags.size(); ++i)
+            for (size_t k = 0; k < was.size() && from[i] == SIZE_MAX; ++k) {
+                const bool place = same(tags[i], was[k]), label = tags[i].label == was[k].label;
+                if (taken[k] || tags[i].IsArea() != was[k].IsArea() ||
+                    !(pass == 0 ? place && label : pass == 1 ? place : pass == 2 ? label && !tags[i].label.empty() : true))
+                    continue;
+                from[i] = k;
+                taken[k] = 1;
+                --left, --over;
+            }
+    }
+    uint32_t dimW = w, dimH = h;
+    if (others && !RegionDims(rdf, dimW, dimH)) dimW = dimH = 0;  // what the others' areas are of, as it was: none said, none now
     pugi::xml_node d = f ? f.desc : FirstDesc(rdf);
     if (tags.empty() && keep.empty()) {
         RemoveProp(rdf, kNsMwgRs, "Regions");
@@ -988,19 +1150,36 @@ void Xmp::SetTags(const std::vector<XmpTag>& tags, uint32_t w, uint32_t h)
                       dim = PrefixFor(d, kNsDim, "stDim") + ":", r = RdfPrefix(rdf);
     pugi::xml_node regions = f.elem ? d.insert_child_before((mwg + "Regions").c_str(), f.elem) : d.append_child((mwg + "Regions").c_str());
     regions.append_attribute((r + "parseType").c_str()) = "Resource";
-    pugi::xml_node applied = regions.append_child((mwg + "AppliedToDimensions").c_str());
-    applied.append_attribute((dim + "w").c_str()) = w;
-    applied.append_attribute((dim + "h").c_str()) = h;
-    applied.append_attribute((dim + "unit").c_str()) = "pixel";
+    if (dimW && dimH) {
+        pugi::xml_node applied = regions.append_child((mwg + "AppliedToDimensions").c_str());
+        applied.append_attribute((dim + "w").c_str()) = dimW;
+        applied.append_attribute((dim + "h").c_str()) = dimH;
+        applied.append_attribute((dim + "unit").c_str()) = "pixel";
+    }
     pugi::xml_node bag = regions.append_child((mwg + "RegionList").c_str()).append_child((r + "Bag").c_str());
     for (const pugi::xml_node li : keep) bag.append_copy(li);
-    for (const XmpTag& t : tags) {
+    for (size_t i = 0; i < tags.size(); ++i) {
+        const XmpTag& t = tags[i];
+        if (from[i] != SIZE_MAX) {  // its own region, with what has changed
+            const XmpTag& old = was[from[i]];
+            pugi::xml_node li = bag.append_copy(had[from[i]]);
+            if (!same(t, old)) PutArea(li, t.x, t.y, t.w, t.h);
+            if (t.label != old.label) {
+                if (t.label.empty()) DropField(StructOf(li), kNsMwgRs, "Name");
+                else SetField(StructOf(li), kNsMwgRs, "mwg-rs", "Name", WideToUtf8(t.label));
+            }
+            continue;
+        }
         pugi::xml_node li = bag.append_child((r + "li").c_str());
         li.append_attribute((r + "parseType").c_str()) = "Resource";
         if (!t.label.empty()) li.append_child((mwg + "Name").c_str()).text() = WideToUtf8(t.label).c_str();
         pugi::xml_node a = li.append_child((mwg + "Area").c_str());
         a.append_attribute((area + "x").c_str()) = Number(t.x, 9).c_str();
         a.append_attribute((area + "y").c_str()) = Number(t.y, 9).c_str();
+        if (t.IsArea()) {
+            a.append_attribute((area + "w").c_str()) = Number(t.w, 9).c_str();
+            a.append_attribute((area + "h").c_str()) = Number(t.h, 9).c_str();
+        }
         a.append_attribute((area + "unit").c_str()) = "normalized";
     }
     if (f.elem) d.remove_child(f.elem);
@@ -1621,7 +1800,7 @@ void TakeFitsTags(const uint8_t* data, size_t size, std::string& packet)
     Xmp xmp;
     if (!packet.empty()) xmp.Parse(packet);
     std::vector<XmpTag> tags;
-    for (FitsTag& t : fits) tags.push_back({t.x, t.y, std::move(t.label)});
+    for (FitsTag& t : fits) tags.push_back({t.x, t.y, std::move(t.label), t.w, t.h});
     xmp.SetTags(tags, w, h);
     packet = xmp.Serialize(0);
 }
@@ -1778,7 +1957,7 @@ bool WriteXmp(const std::wstring& path, const Xmp& xmpIn, std::string& err, XmpW
         // The point tags into the file's REGION table; what else there is (a rating, an adjustment, ...) into the
         // sidecar, which is not made for nothing.
         std::vector<FitsTag> tags;
-        for (XmpTag& t : xmp.Tags()) tags.push_back({t.x, t.y, std::move(t.label)});
+        for (XmpTag& t : xmp.Tags()) tags.push_back({t.x, t.y, std::move(t.label), t.w, t.h});
         uint32_t w = 0, h = 0;
         const FitsTagsWrite r = WriteFitsTags(path, tags, w, h, err);
         if (r == FitsTagsWrite::Failed) return false;

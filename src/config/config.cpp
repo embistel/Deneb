@@ -647,7 +647,7 @@ const Item kItems[kIdCount] = {
      nullptr, L"adjust-style", kIdCount},
     {kPointTags, kView, Kind::Toggle, 0xE8EC, L"Panels", L"Point tags and focus points",
      L"Show the tags marked on an image, and where the camera focused.",
-     L"Point tags:| numbered marks with a short label on spots of an image, kept in its XMP.\nAF:| the first tag of a photo whose "
+     L"Point tags:| numbered marks with a short label, on spots of an image or as rectangles, kept in its XMP.\nAF:| the first tag of a photo whose "
      L"camera records where it focused, with green frames there: most of Canon, Sony, Fujifilm, Panasonic, Olympus and OM System, "
      L"Nikon Z, phones. A label makes it a tag of the file.\nThe tag tool always shows them; this shows them the rest of the time too.",
      L"View › Show point tags and focus points", L"point-tags", kIdCount, L"View\tShow point tags and focus points"},
