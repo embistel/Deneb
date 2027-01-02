@@ -645,11 +645,12 @@ const Item kItems[kIdCount] = {
      L"with one drag.\nClassic:| a slider for each value: brightness and contrast; black, gamma, white, shadows, midtones and "
      L"highlights; red, green, blue, hue and saturation. The curves keep their square.",
      nullptr, L"adjust-style", kIdCount},
-    {kPointTags, kView, Kind::Toggle, 0xE8EC, L"Panels", L"Point tags",
-     L"Show the tags marked on an image while the tag tool is closed.",
-     L"Numbered marks with a short label on spots of an image, kept in its XMP. The tag tool always shows them; this "
-     L"shows them the rest of the time too.",
-     L"View › Show point tags", L"point-tags", kIdCount, L"View\tShow point tags"},
+    {kPointTags, kView, Kind::Toggle, 0xE8EC, L"Panels", L"Point tags and focus points",
+     L"Show the tags marked on an image, and where the camera focused.",
+     L"Point tags:| numbered marks with a short label on spots of an image, kept in its XMP.\nAF:| the first tag of a photo whose "
+     L"camera records where it focused, with green frames there: most of Canon, Sony, Fujifilm, Panasonic, Olympus and OM System, "
+     L"Nikon Z, phones. A label makes it a tag of the file.\nThe tag tool always shows them; this shows them the rest of the time too.",
+     L"View › Show point tags and focus points", L"point-tags", kIdCount, L"View\tShow point tags and focus points"},
     {kBarEdge, kView, Kind::Segments, 0xE9E9, L"Layout", L"Icon bar",
      L"The edge of the window the tool icons go along. The colour bar takes the opposite one.",
      L"A tool's panel opens beside its icon.\nAn edge each:| the icon bar and the two sliders never share one. Pick an "

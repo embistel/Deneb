@@ -116,7 +116,6 @@ constexpr UINT IDM_MEASURE = 0x1690;  // + 16 * (Tool - ProfileH): Measure > Hor
 constexpr UINT IDM_RENAME = 0x16C0;   // File > Rename
 constexpr UINT IDM_MOVE_TO = 0x16D0, IDM_COPY_TO = 0x16E0, IDM_MOVE_LAST = 0x16F0, IDM_COPY_LAST = 0x1700;  // File > Move to ...
 constexpr UINT IDM_SHOW_IN_EXPLORER = 0x1710;  // File > Show in Explorer
-constexpr UINT IDM_SAVE_RESIZED = 0x1720;      // File > Save resized as
 constexpr UINT IDM_RATING = 0x1730;            // + 16 * stars: File > Rating > None, 1 .. 5 stars, then Rejected
 constexpr uint32_t kRatingItems = 7;
 constexpr UINT IDM_LABEL = 0x1840;             // + 16 * i: File > Label > None, Red, Yellow, Green, Blue, Purple
@@ -124,7 +123,7 @@ constexpr uint32_t kLabelItems = 6;
 // The colour labels as Lightroom and Bridge name them (darktable takes the same names).
 const wchar_t* const kLabelNames[kLabelItems] = {L"", L"Red", L"Yellow", L"Green", L"Blue", L"Purple"};
 constexpr UINT IDM_TAGS = 0x17A0;              // Measure > Point tags
-constexpr UINT IDM_SHOW_TAGS = 0x17B0;         // View > Show point tags
+constexpr UINT IDM_SHOW_TAGS = 0x17B0;         // View > Show point tags and focus points
 constexpr UINT IDM_LOCK_STRETCH = 0x17C0;      // View > Colour map > Lock stretch (it was View > Lock levels)
 // 0x17D0 was View > Debayer (Shift+B): a Bayer FITS frame is a mosaic like a camera RAW's now, its sites on Ctrl+5 / 6.
 constexpr UINT IDM_LENS = 0x1A10;             // View > Lens correction (camera RAW)
@@ -1998,7 +1997,7 @@ void App::AutoFit(bool allowUpscale)
 void App::Refit()
 {
     if (!fitWidth_ || !image_) { AutoFit(settings_.fitUpscale && fitUpscale_); return; }
-    if (fitHeight_ != FitsHeight()) { AutoFit(true); return; }  // (the strip goes the other way now)
+    if (fitHeight_ != FitsHeight()) { AutoFit(true); return; }  // (the strip goes the other way now, or the window has another shape)
     // To the width: what is at the window's top stays there; to the height: what is at its left.
     const double z = SideZoom();
     view_.originX = fitHeight_ ? view_.originX * z / view_.zoom : (clientW_ - DisplayWidth() * z) * 0.5;
@@ -2014,10 +2013,10 @@ void App::FitWhole(bool allowUpscale)
     AutoFit(allowUpscale);
 }
 
-// View > Fit to width (W): the image as wide as the window, small ones enlarged, and every one after it, until the zoom is
-// changed or the whole image is fitted (F, 0). From the whole image it begins at the top; zoomed in, what is at the
-// window's middle stays at that height. With the frames joined side by side it is the height that is fitted (FitsHeight):
-// the strip goes on across the window, as it goes on down it when they are joined one below the other.
+// View > Fit to width (W): the image as wide as the window, or as high (FitsHeight), small ones enlarged, and every one
+// after it, until the zoom is changed or the whole image is fitted (F, 0). With continuous frames it is the side across the
+// strip, which goes on beyond the window: from the whole image it begins at the top (or the side the strip begins at);
+// zoomed in, what is at the window's middle stays there.
 void App::FitToWidth()
 {
     if (!image_) return;
@@ -2052,6 +2051,14 @@ void App::SetFitUpscale(bool on)
 double App::FitZoom() const
 {
     return std::min(std::max(clientW_, 1) / double(DisplayWidth()), std::max(clientH_, 1) / double(DisplayHeight()));
+}
+
+// Frames joined: the side across the strip, whatever the image's shape. Continuous frames off: the image's shape in the
+// window alone, the side it meets first, so that all of it is seen.
+bool App::FitsHeight() const
+{
+    if (settings_.continuous) return StripAcross();
+    return image_ && double(clientH_) * DisplayWidth() < double(clientW_) * DisplayHeight();
 }
 
 double App::SideZoom() const
@@ -3607,6 +3614,8 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         resizedTo = L"  \u00B7  resized to " + std::to_wstring(size.width) + L"\u00D7" + std::to_wstring(size.height);
         if (size.cropW) resizedTo += L" (cut to " + std::to_wstring(size.cropW) + L"\u00D7" + std::to_wstring(size.cropH) + L" first)";
     }
+    // The pixels written not framed as the file's: what its EXIF says of where the camera focused does not go along.
+    const bool reframed = original_ || roi || size.cropW || (!turnTag && orient >= 2 && orient <= 4);
     const uint32_t outW = size.width, outH = size.height;
     const uint32_t keptW = size.cropW ? size.cropW : OrientationSwaps(orient) ? raw->height : raw->width;
     const uint32_t keptH = size.cropH ? size.cropH : OrientationSwaps(orient) ? raw->width : raw->height;
@@ -3725,6 +3734,7 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
         job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
             SourceMeta meta;
             ReadSourceMeta(source, meta, page);  // (before the file is written over)
+            meta.reframed = reframed;
             std::string v = via;
             std::wstring by;
             double from = 0;
@@ -3792,6 +3802,7 @@ bool App::PrepareOutput(const std::wstring& path, UINT typeIndex, const ImagePtr
     job.work = [=](Progress& progress, std::string& err, std::wstring& note) {
         SourceMeta meta;
         ReadSourceMeta(file, meta, page);
+        meta.reframed = reframed;
         AddExifSpaceIcc(meta, file);
         meta.orientation = turnTag ? orient : 1;
         if (xmpOut) {
@@ -4080,7 +4091,7 @@ const ShortName kShortNames[] = {
     {IDC_PAN, L"Hold: the mouse pans"}, {IDC_POPUP_MENU, L"Menu"}, {IDC_NO_ADJUST, L"Hold: unedited"},
     {IDM_OPEN, L"Open"}, {IDM_RENAME, L"Rename"}, {IDM_MOVE_TO, L"Move to"}, {IDM_COPY_TO, L"Copy to"}, {IDM_MOVE_LAST, L"Move to last"},
     {IDM_COPY_LAST, L"Copy to last"}, {IDM_COPY_FILE, L"Copy the file"}, {IDM_OPEN_EXTERNAL, L"External editor"}, {IDM_SAVE_AS, L"Save as"},
-    {IDM_SAVE_RESIZED, L"Save resized"}, {IDM_SAVE_TO, L"Save to"}, {IDM_FIT_WIDTH, L"Fit to width"}, {IDM_FIT_WINDOW, L"Window to image"}, {IDM_ROTATE_CW, L"Rotate right"},
+    {IDM_SAVE_TO, L"Save to"}, {IDM_FIT_WIDTH, L"Fit to width"}, {IDM_FIT_WINDOW, L"Window to image"}, {IDM_ROTATE_CW, L"Rotate right"},
     {IDM_ROTATE_CCW, L"Rotate left"},
     {IDM_FLIP_H, L"Flip left-right"}, {IDM_FLIP_V, L"Flip up-down"}, {IDM_SHOW_TAGS, L"Show tags"}, {IDM_LENS, L"Lens correction"},
     {IDM_BAND_MATHS, L"Band maths"}, {IDM_COLOR_BAR, L"Colour bar"}, {IDM_TOOL, L"Brightness"}, {IDM_TOOL + 16, L"Tone levels"},
@@ -4271,8 +4282,7 @@ void App::DrawHelp()
         HelpAdd(file, keys({IDM_SHOW_IN_EXPLORER}), L"Show in Explorer");
         HelpAdd(file, keys({IDM_OPEN_EXTERNAL}), L"Open in the external editor");
         HelpAdd(file, keys({IDM_SAVE}), L"Save crop, turn and colours into it");
-        HelpAdd(file, keys({IDM_SAVE_AS}), L"Save as another file");
-        HelpAdd(file, keys({IDM_SAVE_RESIZED}), L"Save in another size");
+        HelpAdd(file, keys({IDM_SAVE_AS}), L"Save as another file, or in another size");
         HelpAdd(file, keys({IDM_SAVE_TO}), L"Save to a folder, converted or resized");
         rating.column = 1;
         file.column = 2;
@@ -4711,6 +4721,19 @@ std::wstring SystemMessage(DWORD err)
 // ---------------------------------------------------------------------------------------------- point tags
 // Spots of the image (D), kept in its XMP as MWG point regions: normalised to the whole file as shown unturned (a
 // crop of it on screen shows those inside it). Of the first page of a multi-page file.
+namespace {
+
+const wchar_t* const kFocusStays = L"AF is the camera's own record: it stays (a double-click gives it a label)";
+
+std::wstring TrimLabel(std::wstring label)
+{
+    while (!label.empty() && iswspace(label.back())) label.pop_back();
+    label.erase(0, std::min(label.size(), label.find_first_not_of(L" \t")));
+    return label;
+}
+
+}  // namespace
+
 std::vector<XmpTag>* App::ShownTags()
 {
     if (!image_ || currentPath_.empty() || ShownPage() != 0) return nullptr;
@@ -4745,34 +4768,39 @@ bool App::WindowToTag(double x, double y, double& nx, double& ny) const
 
 int App::TagAt(int x, int y) const
 {
+    if (!TagsShown()) return -1;
+    static const std::vector<XmpTag> kNone;
     const std::vector<XmpTag>* tags = ShownTags();
-    if (!tags || !TagsShown()) return -1;
+    if (!tags) tags = &kNone;
     // On a tag's label or triangle (of two on one another, the one on top: as DrawTags, the selected one, the one
     // under the pointer, then the last) ...
     const float px = x + 0.5f, py = y + 0.5f;
     const int n = int(std::min(tagBoxes_.size(), tags->size()));
     const auto on = [&](int i) {
-        if (i < 0 || i >= n) return false;
-        const D2D1_RECT_F& b = tagBoxes_[size_t(i)];
+        if (i != kFocusTag && (i < 0 || i >= n)) return false;
+        const D2D1_RECT_F& b = i == kFocusTag ? focusBox_ : tagBoxes_[size_t(i)];
         return b.right > b.left && px >= b.left && px < b.right && py >= b.top && py < b.bottom;
     };
     if (on(tagSel_)) return tagSel_;
     if (on(tagHot_)) return tagHot_;
     for (int i = n; i-- > 0;)
         if (on(i)) return i;
+    if (on(kFocusTag)) return kFocusTag;
     // ... or near its spot.
     const double reach = 12.0 * DpiScale();
     int found = -1;
     double best = reach * reach;
-    for (size_t i = 0; i < tags->size(); ++i) {
+    const auto reached = [&](const XmpTag& t, int i) {
         double tx, ty;
-        if (!TagToWindow((*tags)[i], tx, ty)) continue;
+        if (!TagToWindow(t, tx, ty)) return;
         const double d = (tx - x - 0.5) * (tx - x - 0.5) + (ty - y - 0.5) * (ty - y - 0.5);
         if (d <= best) {  // the nearest (of two on one another, the later)
             best = d;
-            found = int(i);
+            found = i;
         }
-    }
+    };
+    if (XmpTag f; FocusListed(&f)) reached(f, kFocusTag);
+    for (size_t i = 0; i < tags->size(); ++i) reached((*tags)[i], int(i));
     return found;
 }
 
@@ -4780,6 +4808,12 @@ bool App::TagPress(int x, int y, bool right)
 {
     if (tool_ != Tool::Tag || !ToolsShown() || !image_) return false;
     const int i = TagAt(x, y);
+    if (i == kFocusTag) {
+        if (right) Toast(kFocusStays, 2200);
+        else tagSel_ = kFocusTag;
+        Invalidate();
+        return true;
+    }
     if (i < 0) return false;
     if (!XmpEditable()) return true;
     if (right) {
@@ -4839,8 +4873,34 @@ void App::AddTag(double nx, double ny)
     EditTagLabel(tagSel_, true);
 }
 
+void App::LabelFocus()
+{
+    XmpTag f;
+    if (!FocusListed(&f) || currentPath_.empty() || ShownPage() != 0 || !XmpEditable()) return;
+    tagSel_ = kFocusTag;
+    double x, y;
+    TagToWindow(f, x, y);
+    POINT at{LONG(std::clamp(x, 0.0, double(clientW_))), LONG(std::clamp(y, 0.0, double(clientH_)))};
+    ClientToScreen(hwnd_, &at);
+    const std::wstring file = ShownFile();
+    TagAsk ask{L"", at, 0, L"AF: a label makes it a tag"};
+    const bool ok = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kRenameDialog), hwnd_, TagLabelProc, LPARAM(&ask)) == IDOK;
+    f.label = TrimLabel(ask.label);
+    if (!ok || f.label.empty() || !image_ || ShownFile() != file || !FocusListed()) return;  // (the dialog's loop ran the window's messages)
+    FileXmp& fx = XmpFor(file);
+    fx.tags.push_back(f);
+    tagSel_ = int(fx.tags.size()) - 1;
+    StoreTags();
+    Toast(L"Tag " + std::to_wstring(tagSel_ + 1) + L": " + f.label + L"  \u00B7  in the XMP of " + FileNameOf(file), 1800);
+    Invalidate();
+}
+
 void App::EditTagLabel(int i, bool fresh)
 {
+    if (i == kFocusTag) {
+        LabelFocus();
+        return;
+    }
     std::vector<XmpTag>* tags = ShownTags();
     if (!tags || i < 0 || i >= int(tags->size()) || !XmpEditable()) return;
     tagSel_ = i;
@@ -4852,9 +4912,7 @@ void App::EditTagLabel(int i, bool fresh)
     const bool ok = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kRenameDialog), hwnd_, TagLabelProc, LPARAM(&ask)) == IDOK;
     tags = ShownTags();  // (the dialog's loop ran the window's messages)
     if (!tags || i >= int(tags->size())) return;
-    std::wstring label = ask.label;
-    while (!label.empty() && iswspace(label.back())) label.pop_back();
-    label.erase(0, std::min(label.size(), label.find_first_not_of(L" \t")));
+    const std::wstring label = TrimLabel(ask.label);
     const bool changed = ok && label != (*tags)[size_t(i)].label;
     if (changed) (*tags)[size_t(i)].label = label;
     if (changed || fresh) StoreTags();
@@ -4877,14 +4935,14 @@ void App::RemoveTag(int i)
 
 void App::JumpToTag(int i)
 {
-    const std::vector<XmpTag>* tags = ShownTags();
-    if (!tags || i < 0 || i >= int(tags->size())) return;
+    XmpTag t;
+    if (!TagSpot(i, t)) return;
     tagSel_ = i;
     double x, y;
-    TagToWindow((*tags)[size_t(i)], x, y);
+    TagToWindow(t, x, y);
     // At 100% (a large image fitted to the window shows a spot as a speck), or as near as it is; centred.
     ZoomAt(std::max(view_.zoom, 1.0), x, y);
-    TagToWindow((*tags)[size_t(i)], x, y);
+    TagToWindow(t, x, y);
     view_.originX += std::floor(clientW_ * 0.5 - x);
     view_.originY += std::floor(clientH_ * 0.5 - y);
     autoFit_ = false;
@@ -4894,16 +4952,49 @@ void App::JumpToTag(int i)
 
 void App::StepTag(int dir)
 {
-    const std::vector<XmpTag>* tags = ShownTags();
-    if (!tags || tags->empty()) {
+    const int rows = TagRows();
+    if (!rows) {
         Toast(L"No point tags here (D: a click puts one)", 1500);
         return;
     }
-    const int n = int(tags->size());
-    const int next = tagSel_ < 0 || tagSel_ >= n ? (dir > 0 ? 0 : n - 1) : ((tagSel_ + dir) % n + n) % n;
+    const int now = TagRow(tagSel_), next = TagOfRow(now < 0 ? (dir > 0 ? 0 : rows - 1) : ((now + dir) % rows + rows) % rows);
     JumpToTag(next);
-    const std::wstring& label = (*tags)[size_t(next)].label;
-    Toast(L"Tag " + std::to_wstring(next + 1) + L" of " + std::to_wstring(n) + (label.empty() ? std::wstring() : L": " + label), 1500);
+    if (next == kFocusTag) {
+        Toast(L"AF: " + FocusText(), 1500);
+        return;
+    }
+    const std::vector<XmpTag>& tags = *ShownTags();
+    const std::wstring& label = tags[size_t(next)].label;
+    Toast(L"Tag " + std::to_wstring(next + 1) + L" of " + std::to_wstring(tags.size()) + (label.empty() ? std::wstring() : L": " + label), 1500);
+}
+
+int App::TagRows() const
+{
+    const std::vector<XmpTag>* tags = ShownTags();
+    return (tags ? int(tags->size()) : 0) + (FocusListed() ? 1 : 0);
+}
+
+int App::TagRow(int tag) const
+{
+    const std::vector<XmpTag>* tags = ShownTags();
+    const bool af = FocusListed();
+    if (tag == kFocusTag) return af ? 0 : -1;
+    return tags && tag >= 0 && tag < int(tags->size()) ? tag + (af ? 1 : 0) : -1;
+}
+
+int App::TagOfRow(int row) const
+{
+    if (row < 0 || row >= TagRows()) return -1;
+    return !FocusListed() ? row : row ? row - 1 : kFocusTag;
+}
+
+bool App::TagSpot(int tag, XmpTag& at) const
+{
+    if (tag == kFocusTag) return FocusListed(&at);
+    const std::vector<XmpTag>* tags = ShownTags();
+    if (!tags || tag < 0 || tag >= int(tags->size())) return false;
+    at = (*tags)[size_t(tag)];
+    return true;
 }
 
 void App::StoreTags()
@@ -4923,8 +5014,11 @@ bool App::TagsShown() const
 void App::DrawTags()
 {
     tagBoxes_.clear();
+    focusBox_ = {};
+    static const std::vector<XmpTag> kNone;
     const std::vector<XmpTag>* tags = ShownTags();
-    if (!tags || tags->empty() || !TagsShown()) return;
+    if (!tags) tags = &kNone;
+    if (!TagsShown()) return;
     const bool open = tool_ == Tool::Tag && ToolsShown();
     const D2D1_RECT_F panel = ToolPanelRect();  // the labels keep out of the open panel
     tagBoxes_.assign(tags->size(), D2D1::RectF(0, 0, 0, 0));
@@ -4933,13 +5027,109 @@ void App::DrawTags()
         double x, y;
         if (!TagToWindow((*tags)[i], x, y) || x < -margin || y < -margin || x > clientW_ + margin || y > clientH_ + margin) return;
         const int state = int(i) == tagSel_ ? 2 : int(i) == tagHot_ ? 1 : 0;
-        tagBoxes_[i] = hud_.TagMarker(float(x), float(y), int(i) + 1, (*tags)[i].label, state, !open && state == 0, open ? &panel : nullptr);
+        tagBoxes_[i] = hud_.TagMarker(float(x), float(y), std::to_wstring(i + 1), (*tags)[i].label, state, !open && state == 0, open ? &panel : nullptr);
     };
+    DrawFocusPoints();
+    const auto drawFocus = [&] {
+        XmpTag f;
+        double x, y;
+        if (!FocusListed(&f) || !TagToWindow(f, x, y)) return;
+        // Over the frames (what was focused stays in view), or at the window's top when they begin above it.
+        float top = float(clientH_), own = float(clientH_), r[4];
+        for (const FocusPoints::Point& p : (original_ ? original_ : image_)->focus->points) {
+            FocusRect(p, r);
+            top = std::min(top, r[1]);
+            if (p.x == float(f.x) && p.y == float(f.y)) own = std::min(own, r[1]);
+        }
+        if (x < 0 || y < 0 || x > clientW_ || y > clientH_) return;
+        const int state = tagSel_ == kFocusTag ? 2 : tagHot_ == kFocusTag ? 1 : 0;
+        focusBox_ = hud_.TagMarker(float(x), std::max(top, std::min(own, 40.0f * DpiScale())) - 2.0f * DpiScale(), L"AF", L"", state,
+                                   !open && state == 0, open ? &panel : nullptr, true);
+    };
+    if (tagHot_ != kFocusTag && tagSel_ != kFocusTag) drawFocus();
     // In order, the one under the pointer and the selected one last: on top (TagAt looks in the same order).
     for (size_t i = 0; i < tags->size(); ++i)
         if (int(i) != tagHot_ && int(i) != tagSel_) draw(i);
     if (tagHot_ >= 0 && tagHot_ < int(tags->size()) && tagHot_ != tagSel_) draw(size_t(tagHot_));
     if (tagSel_ >= 0 && tagSel_ < int(tags->size())) draw(size_t(tagSel_));
+    if (tagHot_ == kFocusTag || tagSel_ == kFocusTag) drawFocus();
+}
+
+size_t App::FocusCount() const
+{
+    const Image* whole = original_ ? original_.get() : image_.get();  // (a cropped view's own pixels know nothing of it)
+    if (!whole || !whole->focus || !SourceWidth() || !SourceHeight()) return 0;
+    // A picture of another shape than the one the camera took is a part of it: where its points are in that is not known.
+    const double shape = double(SourceWidth()) / SourceHeight() / whole->focus->aspect;
+    return std::abs(shape - 1) < 0.02 ? whole->focus->points.size() : 0;
+}
+
+bool App::FocusSpot(XmpTag& at) const
+{
+    if (!FocusCount()) return false;
+    const std::vector<FocusPoints::Point>& points = (original_ ? original_ : image_)->focus->points;
+    // Of several, the one nearest the middle of those in focus: a place that was focused, not one between two.
+    const bool any = std::any_of(points.begin(), points.end(), [](const FocusPoints::Point& p) { return p.sharp; });
+    double mx = 0, my = 0, n = 0, best = 1e9;
+    for (const FocusPoints::Point& p : points)
+        if (p.sharp || !any) mx += p.x, my += p.y, n += 1;
+    for (const FocusPoints::Point& p : points) {
+        if (!p.sharp && any) continue;
+        const double d = (p.x - mx / n) * (p.x - mx / n) + (p.y - my / n) * (p.y - my / n);
+        if (d < best) best = d, at = {p.x, p.y, L""};
+    }
+    return true;
+}
+
+int App::TagOnFocus() const
+{
+    XmpTag f;
+    const std::vector<XmpTag>* tags = ShownTags();
+    if (!tags || tags->empty() || !FocusSpot(f)) return -1;
+    for (size_t i = 0; i < tags->size(); ++i)
+        if (std::abs((*tags)[i].x - f.x) < 2e-4 && std::abs((*tags)[i].y - f.y) < 2e-4) return int(i);
+    return -1;
+}
+
+bool App::FocusListed(XmpTag* at) const
+{
+    XmpTag f;
+    if (!FocusSpot(f) || TagOnFocus() >= 0) return false;
+    if (at) *at = f;
+    return true;
+}
+
+std::wstring App::FocusText() const
+{
+    const size_t n = FocusCount();
+    if (!n) return {};
+    const std::vector<FocusPoints::Point>& points = (original_ ? original_ : image_)->focus->points;
+    const bool any = std::any_of(points.begin(), points.end(), [](const FocusPoints::Point& p) { return p.sharp; });
+    if (!any) return n == 1 ? std::wstring(L"not confirmed") : L"not confirmed (" + std::to_wstring(n) + L")";  // (short: the list's row)
+    return n == 1 ? std::wstring(L"focus point") : std::to_wstring(n) + L" focus points";
+}
+
+void App::FocusRect(const FocusPoints::Point& p, float r[4]) const
+{
+    const float least = 12 * DpiScale(), spot = 30 * DpiScale();  // the smallest frame; one whose size the file does not say
+    const double w = SourceWidth(), h = SourceHeight(), x = p.x * w - cropX_, y = p.y * h - cropY_, rx = p.w * w / 2, ry = p.h * h / 2;
+    ImageRectToWindow(x - rx, y - ry, x + rx, y + ry, r);
+    const float cx = (r[0] + r[2]) / 2, cy = (r[1] + r[3]) / 2, most = p.w > 0 && p.h > 0 ? least : spot;
+    const float hw = std::max(r[2] - r[0], most) / 2, hh = std::max(r[3] - r[1], most) / 2;
+    r[0] = cx - hw, r[1] = cy - hh, r[2] = cx + hw, r[3] = cy + hh;
+}
+
+void App::DrawFocusPoints()
+{
+    if (!FocusCount()) return;
+    const int tag = TagOnFocus(), is = tag >= 0 ? tag : kFocusTag;  // (a tag made of it lights them too)
+    const int state = tagSel_ == is ? 2 : tagHot_ == is ? 1 : 0;
+    for (const FocusPoints::Point& p : (original_ ? original_ : image_)->focus->points) {
+        float r[4];
+        FocusRect(p, r);
+        if (r[2] < 0 || r[3] < 0 || r[0] > clientW_ || r[1] > clientH_) continue;
+        hud_.FocusFrame(r[0], r[1], r[2], r[3], p.sharp, state);
+    }
 }
 
 namespace {
@@ -4960,18 +5150,16 @@ int App::TagRowFirst() const
     const D2D1_RECT_F p = ToolPanelRect();
     const float listTop = TagRowRect(0).top, hintTop = p.bottom - std::round(10 * s) - std::round(kTagHintH * s);
     const int rows = std::max(1, int((hintTop - listTop) / std::round(kTagRowH * s)));
-    return tagSel_ < rows ? 0 : tagSel_ - rows + 1;
+    return std::max(0, TagRow(tagSel_) - rows + 1);
 }
 
 int App::TagRowAt(int x, int y) const
 {
     if (tool_ != Tool::Tag || !InToolPanel(x, y)) return -1;
-    const std::vector<XmpTag>* tags = ShownTags();
-    if (!tags) return -1;
     const float s = DpiScale();
     const float hintTop = ToolPanelRect().bottom - std::round(10 * s) - std::round(kTagHintH * s);
     const int first = TagRowFirst();
-    for (int row = 0; first + row < int(tags->size()); ++row) {
+    for (int row = 0, rows = TagRows(); first + row < rows; ++row) {
         const D2D1_RECT_F r = TagRowRect(row);
         if (r.bottom > hintTop) break;
         if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return first + row;
@@ -4986,21 +5174,27 @@ void App::DrawTagPanel()
     v.box = ToolPanelRect();
     const std::vector<XmpTag>* tags = ShownTags();
     const size_t n = tags ? tags->size() : 0;
-    v.title = L"Point tags" + (n ? L" \u00B7 " + std::to_wstring(n) : std::wstring());
+    const int rows = TagRows(), onFocus = TagOnFocus();
+    const bool af = rows > int(n);
+    v.title = L"Point tags" + (rows ? L" \u00B7 " + (af ? std::wstring(n ? L"AF + " : L"AF") : std::wstring()) + (n ? std::to_wstring(n) : L"") : std::wstring());
     if (ShownPage() != 0) v.title += L" (of page 1)";
-    if (tags)
-        for (const XmpTag& t : *tags) {
-            v.labels.push_back(t.label);
-            v.where.push_back(L"(" + std::to_wstring(int(std::floor(t.x * SourceWidth()))) + L", " +
-                              std::to_wstring(int(std::floor(t.y * SourceHeight()))) + L")");
-        }
+    for (int row = 0; row < rows; ++row) {
+        const int i = TagOfRow(row);
+        XmpTag t;
+        if (!TagSpot(i, t)) break;
+        v.names.push_back(i == kFocusTag ? L"AF" : std::to_wstring(i + 1));
+        v.labels.push_back(i == kFocusTag ? FocusText() : i == onFocus ? t.label + L"  (AF)" : t.label);
+        v.where.push_back(L"(" + std::to_wstring(int(std::floor(t.x * SourceWidth()))) + L", " +
+                          std::to_wstring(int(std::floor(t.y * SourceHeight()))) + L")");
+    }
     v.first = TagRowFirst();
-    v.selected = tagSel_;
+    v.selected = TagRow(tagSel_);
     v.hot = mouse_.x >= 0 ? TagRowAt(mouse_.x, mouse_.y) : -1;
     v.listTop = TagRowRect(0).top;
     v.rowH = std::round(kTagRowH * s);
     v.hintTop = v.box.bottom - std::round(10 * s) - std::round(kTagHintH * s);
-    v.hint = L"Click the image: a tag there\nDrag: move \u00B7 right-click: remove\nDouble-click: label \u00B7 F3: next";
+    v.hint = tagSel_ == kFocusTag && af ? L"AF: where the camera focused\nDouble-click: a label makes it a tag\nF3: next"
+                                        : L"Click the image: a tag there\nDrag: move \u00B7 right-click: remove\nDouble-click: label \u00B7 F3: next";
     hud_.TagList(v);
 }
 
@@ -5078,20 +5272,21 @@ void App::CarryFileState(const std::wstring& fromPath, const std::wstring& toPat
 namespace {
 
 constexpr int kFolderDialog = 102, kFolderCombo = 1002, kFolderLabel = 1003, kFolderBrowse = 1004, kFolderIcon = 1005;  // res/deneb.rc
-// res/deneb.rc: the size of Save resized as (in Save as's dialog: the box has the id above), its note, its options and
-// its picture.
+// res/deneb.rc: the size in Save as's dialog (the box has the id above), its note, its options and its picture.
 constexpr int kSizeNote = 1006, kSizeFitLabel = 1007, kSizeFitCrop = 1008, kSizeFitStretch = 1009, kSizeFitInside = 1010,
               kSizePreview = 1011;
 
 // The slots of F7's, F8's and F9's dialog (made in FolderProc, not in res/deneb.rc): the list of the nine and the line
-// under it. Save to's, made there as well: the size's box (the words and the options for another shape are Save resized
-// as's ids), the colour preset's list, the colour edit's box, the format with its quality (the words, the lists and the note under them).
+// under it. Save to's, made there as well: the size's box (the words and the options for another shape are Save as's
+// ids), the colour preset's list, the colour edit's box, the format with its quality (the words, the lists and the note under them).
 constexpr int kSlotList = 1012, kSlotNote = 1013;
 constexpr int kFormatLabel = 1014, kFormat = 1015, kFormatQualityLabel = 1016, kFormatQuality = 1017, kFormatNote = 1018;
 constexpr int kSaveToSizeLabel = 1019, kSaveToSize = 1020, kSaveToBakeLabel = 1021, kSaveToBake = 1022,
               kSaveToPresetLabel = 1060, kSaveToPreset = 1061;
-// What enlarges an image from 200% up, in both (with upscaling installed only): the word, the list, the note beside it.
-constexpr int kEnlargeLabel = 1062, kEnlarge = 1063, kEnlargeNote = 1064;
+// What enlarges an image from 150% up, in both (with upscaling installed only): the word, the box to tick for a network in
+// place of the filter, the list of the two networks, and in Save as the note under them.
+constexpr int kEnlargeLabel = 1062, kEnlarge = 1063, kEnlargeNote = 1064, kEnlargeUse = 1065;
+const wchar_t* const kEnlargeUseText = L"&With the AI upscaler, from 150 % up";  // (as in res/deneb.rc)
 
 // The qualities offered: the presets, and the setting when it is another number.
 std::vector<uint32_t> QualityChoices(uint32_t now)
@@ -5136,7 +5331,7 @@ struct FolderAsk {
     bool typed = false;                 // something was typed in the box: 1 to 9 are its text from then on
     // Save to: each file is saved to the folder as a new one, with what is chosen here done to it. The format they get
     // (kTypePng .., 0: as they are) with JPEG's, WebP's and JPEG XL's quality (lossless for the last two); the size as
-    // Save resized as takes it (sizes: the drop-down list; size out: as typed, empty: none), fit for a width and a
+    // Save as takes it (sizes: the drop-down list; size out: as typed, empty: none), fit for a width and a
     // height; bake: the colour edit kept in a file's XMP into its pixels, and out of its XMP; and a colour preset (Adjust >
     // Colour presets) in place of that edit, one of those there are (-1: none).
     bool save = false;
@@ -5152,7 +5347,7 @@ struct FolderAsk {
     std::vector<std::wstring> sizes;
     std::wstring size;
     ResizeFit fit = ResizeFit::Crop;
-    bool upscaler = false;              // upscaling is installed: what enlarges them from 200% up is asked
+    bool upscaler = false;              // upscaling is installed: what enlarges them from 150% up is asked
     EnlargeWith enlarge = EnlargeWith::Filter;
     bool bake = true;
     struct Preset {
@@ -5359,10 +5554,13 @@ void LayOutAskDialog(HWND dlg, wchar_t glyph, HICON (&icons)[2])
         end = y + sc.left;
         if (const HWND enlarge = GetDlgItem(dlg, kEnlarge)) {
             y = end + gapY;
-            SetWindowPos(enlarge, nullptr, cx, y, sb.top + sb.right + sb.bottom, 12 * h, SWP_NOZORDER | SWP_NOACTIVATE);
+            const int useW = sb.top + sb.right + sb.bottom;  // as far as the three options above
+            SetWindowPos(enlarge, nullptr, cx + useW, y, w - mx - cx - useW, 12 * h, SWP_NOZORDER | SWP_NOACTIVATE);
             GetWindowRect(enlarge, &r);
-            word(kEnlargeLabel, y, int(r.bottom - r.top));
-            end = y + int(r.bottom - r.top);
+            const int high = int(r.bottom - r.top);
+            SetWindowPos(GetDlgItem(dlg, kEnlargeUse), nullptr, cx, y + (high - sc.left) / 2, useW, sc.left, SWP_NOZORDER | SWP_NOACTIVATE);
+            word(kEnlargeLabel, y, high);
+            end = y + high;
         }
         y = end + 2 * gapY;
         const HWND preset = GetDlgItem(dlg, kSaveToPreset);  // as wide as the row: names are long
@@ -5531,8 +5729,9 @@ void ChangeSlots(HWND dlg, FolderAsk& ask, int i, Change change)
     SelectSlot(dlg, i);
 }
 
-ResizeFit CheckedFit(HWND dlg);  // the option chosen for another ratio (below, with Save resized as's dialog)
-void FillEnlarge(HWND box, EnlargeWith now);
+ResizeFit CheckedFit(HWND dlg);  // the option chosen for another ratio (below, with Save as's dialog)
+void FillEnlarge(HWND dlg, EnlargeWith now);
+EnlargeWith ChosenEnlarge(HWND dlg);
 
 // Save to: the size in its box as the job takes it (nothing typed: none, empty). false: not a size (the note under
 // the format says why, as it does while typing); the box has the focus, and the dialog stays.
@@ -5747,7 +5946,8 @@ void ShowFormat(HWND dlg, const FolderAsk& ask)
     std::wstring norm, why;
     const bool sized = BatchSizeOf(ComboText(GetDlgItem(dlg, kSaveToSize)), 3000, 2000, CheckedFit(dlg), size, norm, why);
     for (const int id : {kSizeFitLabel, kSizeFitCrop, kSizeFitStretch, kSizeFitInside}) EnableWindow(GetDlgItem(dlg, id), sized && size.box);
-    for (const int id : {kEnlargeLabel, kEnlarge}) EnableWindow(GetDlgItem(dlg, id), sized);  // (none without upscaling)
+    for (const int id : {kEnlargeLabel, kEnlargeUse}) EnableWindow(GetDlgItem(dlg, id), sized);  // (none without upscaling)
+    EnableWindow(GetDlgItem(dlg, kEnlarge), sized && ask.enlarge != EnlargeWith::Filter);
     if (!ask.type && (ask.bake || sized || ask.preset >= 0))  // not copied as they are: written again, in the type each has
         text += std::wstring(ask.many ? L" Those with something to do are written again in their own type" : L" With something to do, it is written again in its own type") +
                 L" (lossy ones at quality " + std::to_wstring(ask.quality) + L"), one of a type Deneb cannot write as a PNG.";
@@ -5765,7 +5965,7 @@ void ShowFormat(HWND dlg, const FolderAsk& ask)
             else if (fit == ResizeFit::Stretch) text += L", an image of another shape stretched to it";
         }
         if (ask.upscaler && ask.enlarge != EnlargeWith::Filter)
-            text += std::wstring(L"\nFrom 200 % up AI upscaling (") + (ask.enlarge == EnlargeWith::Detailed ? L"Detailed" : L"Fast") +
+            text += std::wstring(L"\nFrom 150 % up AI upscaling (") + (ask.enlarge == EnlargeWith::Detailed ? L"Detailed" : L"Fast") +
                     L") enlarges an 8-bit RGB or gray image without transparency; the filter any other, and DICOM and FITS";
     } else if (!why.empty()) {
         text += L"\n" + why;
@@ -5791,7 +5991,7 @@ HWND MakeAskControl(HWND dlg, const wchar_t* cls, const wchar_t* text, DWORD sty
 }
 
 // Save to's, made under the folder's box, above the format: the size's box (the sizes used before in its list; empty:
-// as it is), under it what to do when the ratio differs (Save resized as's three, for a width and a height), the colour
+// as it is), under it what to do when the ratio differs (Save as's three, for a width and a height), the colour
 // presets' list, and the colour edit's box. The format's and the slots' come after (MakeFormats, MakeSlots).
 void MakeSaveOptions(HWND dlg, FolderAsk& ask)
 {
@@ -5805,9 +6005,11 @@ void MakeSaveOptions(HWND dlg, FolderAsk& ask)
     MakeAskControl(dlg, L"BUTTON", L"&Fit inside", option, kSizeFitInside);
     CheckRadioButton(dlg, kSizeFitCrop, kSizeFitInside, kSizeFitCrop + int(ask.fit));
     if (ask.upscaler) {
-        MakeAskControl(dlg, L"STATIC", L"Enlarge &with:", WS_GROUP, kEnlargeLabel);
+        MakeAskControl(dlg, L"STATIC", L"Enlarging:", WS_GROUP, kEnlargeLabel);
+        const HWND use = MakeAskControl(dlg, L"BUTTON", kEnlargeUseText, WS_TABSTOP | BS_AUTOCHECKBOX, kEnlargeUse);
         const HWND enlarge = MakeAskControl(dlg, L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, kEnlarge);
-        FillEnlarge(enlarge, ask.enlarge);
+        FillEnlarge(dlg, ask.enlarge);
+        SetWindowSubclass(use, SlotKeysProc, kSlotKeysPlain, DWORD_PTR(dlg));
         SetWindowSubclass(enlarge, SlotKeysProc, kSlotKeysFormat, DWORD_PTR(dlg));
     }
     MakeAskControl(dlg, L"STATIC", L"Colour p&reset:", WS_GROUP, kSaveToPresetLabel);
@@ -5968,8 +6170,8 @@ INT_PTR CALLBACK FolderProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             ShowFormat(dlg, ask);
             return TRUE;
         }
-        if (LOWORD(wp) == kEnlarge && HIWORD(wp) == CBN_SELCHANGE) {
-            ask.enlarge = EnlargeWith(std::max<LRESULT>(SendMessageW(HWND(lp), CB_GETCURSEL, 0, 0), 0));
+        if ((LOWORD(wp) == kEnlarge && HIWORD(wp) == CBN_SELCHANGE) || (LOWORD(wp) == kEnlargeUse && HIWORD(wp) == BN_CLICKED)) {
+            ask.enlarge = ChosenEnlarge(dlg);
             ShowFormat(dlg, ask);
             return TRUE;
         }
@@ -6406,14 +6608,14 @@ namespace {
 constexpr uint32_t kMaxSide = 65535;                  // a side of a resized image, at most
 constexpr uint64_t kMaxPixels = uint64_t(1) << 31;    // and its pixels
 
-// What a size typed in the box of Save resized as makes of an image of w x h as shown.
+// What a size typed in the box of Save as makes of an image of w x h as shown.
 struct SizeResult {
     uint32_t width = 0, height = 0;                       // the size it becomes
     uint32_t cropX = 0, cropY = 0, cropW = 0, cropH = 0;  // the part of the image kept first (0 wide: all of it)
     bool box = false;                                     // a width and a height: the fit decides
     uint32_t boxW = 0, boxH = 0;                          // and those two
     bool stretched = false;                               // squashed to another aspect ratio
-    // Enlarged so far (from 200% up) that a network can do it, of an image of w x h.
+    // Enlarged so far (from 150% up) that a network can do it, of an image of w x h.
     bool Upscales(uint32_t w, uint32_t h) const { return width && ImageUpscaler::Enlarges(cropW ? cropW : w, cropH ? cropH : h, width, height); }
 };
 
@@ -6517,15 +6719,18 @@ bool ParseSize(const std::wstring& typed, uint32_t w, uint32_t h, ResizeFit fit,
 struct SizeAsk {
     std::wstring what;                 // what is resized: "photo.jpg", "the selection of photo.jpg"
     uint32_t width = 0, height = 0;    // its size as shown (turned)
-    std::vector<std::wstring> sizes;   // the drop-down list, newest first
-    std::wstring text;                 // in: the box's text; out: the size as the list keeps it
+    std::vector<std::wstring> sizes;   // the drop-down list under "As it is", newest first
+    std::wstring text;                 // out: the size as the list keeps it
     ResizeFit fit = ResizeFit::Crop;   // in and out: the option chosen
     bool upscaler = false;             // upscaling is installed: what enlarges it is asked
+    std::function<const wchar_t*()> askUpscaler;  // says so, once a size is typed (it may look through all the pixels)
     const wchar_t* upscalerNot = nullptr;  // why it is not for this image (null: it is)
     EnlargeWith enlarge = EnlargeWith::Filter;  // in and out
     SizeResult result;                 // out: what the size makes
     SizeResult shown;                  // what the text in the box makes now, for the picture (0 wide: no size)
     HICON icons[2] = {};
+    // The size typed changes the image (its own size, 100%: it stays as it is).
+    bool Changes() const { return shown.width && (shown.cropW || shown.width != width || shown.height != height); }
 };
 
 ResizeFit CheckedFit(HWND dlg)
@@ -6535,20 +6740,24 @@ ResizeFit CheckedFit(HWND dlg)
     return ResizeFit::Crop;
 }
 
-// The list of what enlarges an image, with the one chosen: the filter, and the two networks.
-void FillEnlarge(HWND box, EnlargeWith now)
+// What enlarges an image, as last chosen: the box ticked for a network, not ticked for the filter; and the two networks,
+// for a file the better one until the other is chosen.
+void FillEnlarge(HWND dlg, EnlargeWith now)
 {
-    for (const wchar_t* t : {L"Filter (Lanczos)", L"AI upscaling, Fast", L"AI upscaling, Detailed"}) SendMessageW(box, CB_ADDSTRING, 0, LPARAM(t));
-    SendMessageW(box, CB_SETCURSEL, WPARAM(now), 0);
+    const HWND list = GetDlgItem(dlg, kEnlarge);
+    for (const wchar_t* t : {L"Fast", L"Detailed"}) SendMessageW(list, CB_ADDSTRING, 0, LPARAM(t));
+    SendMessageW(list, CB_SETCURSEL, now == EnlargeWith::Fast ? 0 : 1, 0);
+    CheckDlgButton(dlg, kEnlargeUse, now != EnlargeWith::Filter ? BST_CHECKED : BST_UNCHECKED);
 }
 
 EnlargeWith ChosenEnlarge(HWND dlg)
 {
-    return EnlargeWith(std::max<LRESULT>(SendDlgItemMessageW(dlg, kEnlarge, CB_GETCURSEL, 0, 0), 0));
+    if (IsDlgButtonChecked(dlg, kEnlargeUse) != BST_CHECKED) return EnlargeWith::Filter;
+    return SendDlgItemMessageW(dlg, kEnlarge, CB_GETCURSEL, 0, 0) == 0 ? EnlargeWith::Fast : EnlargeWith::Detailed;
 }
 
-// The note under the box: what the text makes with the option chosen (or why it makes nothing), then how a size is
-// written. The options count for a width and a height only; OK for a size only.
+// The note under the picture: what the text (not empty) makes with the option chosen, or why it makes nothing, then how
+// a size is written. The options count for a width and a height only.
 void ShowSizeNote(HWND dlg, SizeAsk& ask, const std::wstring& text)
 {
     SizeResult r;
@@ -6556,7 +6765,7 @@ void ShowSizeNote(HWND dlg, SizeAsk& ask, const std::wstring& text)
     const bool ok = ParseSize(text, ask.width, ask.height, CheckedFit(dlg), r, norm, why);
     ask.shown = ok ? r : SizeResult{};
     InvalidateRect(GetDlgItem(dlg, kSizePreview), nullptr, FALSE);
-    std::wstring first = why.empty() && !ok ? L"Type a size" : why;
+    std::wstring first = why;
     if (ok) {
         first = L"\u2192 " + std::to_wstring(r.width) + L" \u00D7 " + std::to_wstring(r.height) + L" px";
         if (r.cropW) first += r.cropW < ask.width ? L", its left and right cut off" : L", its top and bottom cut off";
@@ -6565,28 +6774,30 @@ void ShowSizeNote(HWND dlg, SizeAsk& ask, const std::wstring& text)
             first += L", inside " + std::to_wstring(r.boxW) + L" \u00D7 " + std::to_wstring(r.boxH);
         const bool larger = r.cropW ? r.width > r.cropW : r.width > ask.width || r.height > ask.height;
         const bool upscales = ask.upscaler && r.Upscales(ask.width, ask.height) && !ask.upscalerNot;
-        if (larger) first += upscales && ChosenEnlarge(dlg) != EnlargeWith::Filter ? L", enlarged by AI upscaling" : L", enlarged";
+        if (larger) first += upscales && ChosenEnlarge(dlg) != EnlargeWith::Filter ? L", enlarged by the AI upscaler" : L", enlarged";
+        if (!ask.Changes()) first += L", as it is";
     }
-    if (ask.upscaler) {  // from 200% up, and of an image the networks take; beside the list why not
+    if (ask.upscaler) {  // from 150% up, and of an image the networks take; the note says what makes this size, and why
         const bool can = ok && r.Upscales(ask.width, ask.height) && !ask.upscalerNot;
-        EnableWindow(GetDlgItem(dlg, kEnlargeLabel), can);
-        EnableWindow(GetDlgItem(dlg, kEnlarge), can);
         const bool drawn = can && ChosenEnlarge(dlg) != EnlargeWith::Filter;
+        for (const int id : {kEnlargeLabel, kEnlargeUse}) EnableWindow(GetDlgItem(dlg, id), can);
+        EnableWindow(GetDlgItem(dlg, kEnlarge), drawn);
         SetDlgItemTextW(dlg, kEnlargeNote, ask.upscalerNot ? (L"AI upscaling: " + std::wstring(ask.upscalerNot)).c_str()
-                                           : !can          ? L"AI upscaling: from 200 % up"
-                                           : drawn         ? L"Fine detail is the network's own" : L"");
+                                           : !ok           ? L""
+                                           : !can          ? L"Below 150 %: made by the filter (Lanczos)"
+                                           : drawn         ? L"Made by the AI upscaler: the fine detail in the file is the network's own"
+                                                           : L"Made by the filter (Lanczos)");
     }
     SetDlgItemTextW(dlg, kSizeNote,
                     (first + L"\n800,600 a size  \u00B7  800 the long side  \u00B7  800, or ,600 one side  \u00B7  50% a scale").c_str());
-    EnableWindow(GetDlgItem(dlg, IDOK), ok);
     for (int id : {kSizeFitLabel, kSizeFitCrop, kSizeFitStretch, kSizeFitInside}) EnableWindow(GetDlgItem(dlg, id), !ok || r.box);
 }
 
-// The picture under the options of Save resized as: the image as shown (its shape) at the left, an arrow, and what
+// The picture under the options of Save as's size: the image as shown (its shape) at the left, an arrow, and what
 // the size makes of it at the right, each as large as its place allows, with its size in pixels under it. A circle
 // in the middle of the image goes along: it stays round while the ratio is kept and is squashed with the image when
 // it is stretched. Crop to fill: the part of the image kept is blue, the parts cut off hatched. Fit inside: the box
-// typed is dashed round the result. No size typed: the image alone.
+// typed is dashed round the result. Not a size: the image alone.
 void DrawSizePreview(const DRAWITEMSTRUCT& di, const SizeAsk& ask)
 {
     static ID2D1Factory* const factory = [] {
@@ -6743,15 +6954,12 @@ void DrawSizePreview(const DRAWITEMSTRUCT& di, const SizeAsk& ask)
     DeleteDC(dc);
 }
 
-// The Save resized as dialog over the middle of the window, as Move to's: the size in an editable box (the last one
-// used, ready for Enter), the others in its list; under it what to do when the ratio differs, and what it makes.
-// lParam: the SizeAsk.
 }  // namespace
 
 namespace {
 
-// res/deneb.rc: Save as and Save resized as. The size's box, options, picture and note have the ids ShowSizeNote and
-// DrawSizePreview know (kFolderCombo, kSize*); the lines between the parts are rules of their own.
+// res/deneb.rc: Save as. The size's box, options, picture and note have the ids ShowSizeNote and DrawSizePreview know
+// (kFolderCombo, kSize*); the lines between the parts are rules of their own.
 constexpr int kSaveDialog = 104, kSaveWhere = 1003, kSaveName = 1020, kSaveTypeLabel = 1021, kSaveType = 1022,
               kSaveQualityLabel = 1023, kSaveQuality = 1024, kSaveAdjustLabel = 1025, kSaveInPixels = 1026, kSaveInXmp = 1027,
               kSaveSizeLabel = 1028, kSaveSummary = 1029, kSaveNameLabel = 1030, kSaveRule1 = 1031, kSaveRule2 = 1032,
@@ -6866,10 +7074,21 @@ void FitText(HWND dlg, int id, std::initializer_list<std::wstring> texts)
     SetWindowPos(dlg, nullptr, 0, 0, win.right - win.left, win.bottom - win.top + delta, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+// The parts of a dialog one under the other: the controls of each, top to bottom, and whether it is wanted.
+using Rows = std::vector<std::pair<std::vector<int>, bool>>;
+// Where every control is with all the parts there, and the dialog's height then (DropRows notes it at first).
+struct AllRows {
+    std::vector<std::pair<HWND, RECT>> at;
+    int height = 0;
+};
+
+constexpr UINT kSizeAsItIs = WM_APP + 1;  // Save as's dialog, to itself: "As it is" was taken from the size's list
+
 struct SaveAsk {
     std::wstring file, dims;            // the top's lines: the file's name, the size of what is saved
     std::wstring folder;                // where it goes: the file's own folder (the top's third line)
-    std::wstring name;                  // in: the name proposed, no extension; out: the one to write, with its extension
+    std::wstring name;                  // in: the name proposed, no extension (the size goes after it); out: the one to write, with its extension
+    std::wstring plain;                 // in: the one for the image as it is: with a number when that file is there
     UINT type = kTypePng;               // in and out: kTypePng .. kTypeWebp
     std::vector<UINT> types;            // the types offered (no JPEG or WebP for a float image)
     std::vector<uint32_t> qualities;    // the presets, and the setting when it is another number
@@ -6882,11 +7101,12 @@ struct SaveAsk {
     bool inXmp = false;                 // in and out
     UINT copyType = 0;                  // nothing cut: the type of the file itself (a copy of it can do)
     bool jpegBlocks = false;            // a JPEG's own blocks can be cut (JpegCropPossible)
-    bool resize = false;                // Save resized as: the size, its options, its picture
-    SizeAsk size;                       // in and out, as Save resized as had it
+    SizeAsk size;                       // in and out: the size typed, its options, its picture
+    bool sized = false;                 // something is in the size's box: the parts under it show (empty: as it is)
     std::wstring sizeSuffix;            // the "_800x600" the name was given (it follows the size while it is there)
     bool naming = false;                // the name is being set here, not typed
     Header header;
+    AllRows rows;
 };
 
 std::wstring DlgText(HWND dlg, int id) { return ComboText(GetDlgItem(dlg, id)); }
@@ -6918,11 +7138,12 @@ std::wstring FinalName(const std::wstring& typed, UINT type, std::wstring& why)
     return name;
 }
 
-// The size the name carries while it is the one given: _800x600 for what the box makes now (as it was when the box
-// makes nothing).
+// The size the name carries while it is the one given: _800x600 for what the box makes now (none for the image as it
+// is; as it was while the box has no size).
 std::wstring SizeSuffix(const SaveAsk& ask)
 {
-    if (!ask.resize || !ask.size.shown.width) return ask.sizeSuffix;
+    if (ask.sized && !ask.size.shown.width) return ask.sizeSuffix;
+    if (!ask.size.Changes()) return {};
     return L"_" + std::to_wstring(ask.size.shown.width) + L"x" + std::to_wstring(ask.size.shown.height);
 }
 
@@ -6942,9 +7163,117 @@ void SetName(HWND dlg, SaveAsk& ask, const std::wstring& name, bool select)
     else SendMessageW(edit, EM_SETSEL, std::min<WPARAM>(from, WPARAM(stem)), std::min<LPARAM>(LPARAM(to), stem));
 }
 
+// The parts not wanted (the size's options while the image stays as it is, where an adjustment goes when there is none)
+// are hidden and those under them go up; the dialog gets shorter by as much. Wanted again, they are back (enabled: what
+// each choice allows is set after this).
+void DropRows(HWND dlg, const Rows& rows, AllRows& all)
+{
+    const bool first = all.at.empty(), seen = IsWindowVisible(dlg) != FALSE;
+    if (first) {
+        for (HWND c = GetWindow(dlg, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
+            RECT r{};
+            GetWindowRect(c, &r);
+            MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT*>(&r), 2);
+            all.at.emplace_back(c, r);
+        }
+        RECT win{};
+        GetWindowRect(dlg, &win);
+        all.height = win.bottom - win.top;
+    }
+    // Drawn once, when all are in their places. (Not before it is shown: redrawing on again would show it.)
+    if (seen) SendMessageW(dlg, WM_SETREDRAW, FALSE, 0);
+    const auto home = [&](int id) {
+        const HWND c = GetDlgItem(dlg, id);
+        for (const auto& [w, r] : all.at)
+            if (w == c) return r;
+        return RECT{};
+    };
+    std::vector<int> tops;
+    for (const auto& row : rows) {
+        int top = INT_MAX;
+        for (int id : row.first) top = std::min(top, int(home(id).top));
+        tops.push_back(top);
+    }
+    int shift = 0;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        for (int id : rows[i].first) {
+            const HWND c = GetDlgItem(dlg, id);
+            if (!rows[i].second) {
+                ShowWindow(c, SW_HIDE);
+                EnableWindow(c, FALSE);
+                continue;
+            }
+            if (!(GetWindowLongPtrW(c, GWL_STYLE) & WS_VISIBLE)) {
+                EnableWindow(c, TRUE);
+                ShowWindow(c, SW_SHOWNA);
+            }
+            const RECT r = home(id);
+            SetWindowPos(c, nullptr, r.left, r.top - shift, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        if (!rows[i].second && i + 1 < rows.size()) shift += tops[i + 1] - tops[i];
+    }
+    if (seen) SendMessageW(dlg, WM_SETREDRAW, TRUE, 0);
+    RECT win{};
+    GetWindowRect(dlg, &win);
+    SetWindowPos(dlg, nullptr, 0, 0, win.right - win.left, all.height - shift, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    if (seen) RedrawWindow(dlg, nullptr, nullptr, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+// Save as's parts: the size's options, picture and note while something is in its box, and where a turn and an
+// adjustment go when there are.
+void PlaceParts(HWND dlg, SaveAsk& ask)
+{
+    DropRows(dlg, {{{kFolderIcon, kSaveWhere, kSaveSize, kSaveFolder}, true},
+                   {{kSaveRule0}, true},
+                   {{kSaveNameLabel, kSaveName}, true},
+                   {{kSaveRule1}, true},
+                   {{kSaveSizeLabel, kFolderCombo}, true},
+                   {{kSizeFitLabel, kSizeFitCrop, kSizeFitStretch, kSizeFitInside}, ask.sized},
+                   {{kEnlargeLabel, kEnlargeUse, kEnlarge}, ask.sized && ask.size.upscaler},
+                   {{kEnlargeNote}, ask.sized && ask.size.upscaler},
+                   {{kSizePreview}, ask.sized},
+                   {{kSizeNote}, ask.sized},
+                   {{kSaveRule2}, true},
+                   {{kSaveTurnLabel, kSaveInTag, kSaveTurnPixels}, ask.turn},
+                   {{kSaveTurnNote}, ask.turn},
+                   {{kSaveRuleTurn}, ask.turn},
+                   {{kSaveAdjustLabel, kSaveInXmp, kSaveInPixels}, ask.adjust},
+                   {{kSaveAdjustNote}, ask.adjust},
+                   {{kSaveRule3}, ask.adjust},
+                   {{kSaveTypeLabel, kSaveType, kSaveQualityLabel, kSaveQuality}, true},
+                   {{kSaveSummary}, true},
+                   {{kSaveRule4}, true},
+                   {{IDOK, IDCANCEL}, true}}, ask.rows);
+}
+
+// The dialog inside the work area of its monitor, moved up (and left) as far as it takes.
+void KeepOnMonitor(HWND dlg)
+{
+    MONITORINFO mi{sizeof(mi)};
+    RECT r{};
+    GetWindowRect(dlg, &r);
+    if (!GetMonitorInfoW(MonitorFromWindow(dlg, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    const int x = std::max(std::min(r.left, mi.rcWork.right - (r.right - r.left)), mi.rcWork.left);
+    const int y = std::max(std::min(r.top, mi.rcWork.bottom - (r.bottom - r.top)), mi.rcWork.top);
+    if (x != r.left || y != r.top) SetWindowPos(dlg, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+// What the size's box says for the image as it is: gray in the empty box, and the first line of its list.
+std::wstring AsItIs(const SaveAsk& ask)
+{
+    return L"As it is (" + std::to_wstring(ask.size.width) + L" \u00D7 " + std::to_wstring(ask.size.height) + L")";
+}
+
+// The size typed or taken from the list; empty: the image as it is.
+std::wstring TypedSize(HWND dlg, const SaveAsk& ask)
+{
+    const std::wstring text = ComboText(GetDlgItem(dlg, kFolderCombo));
+    return text.find_first_not_of(L" \t") == std::wstring::npos || text == AsItIs(ask) ? std::wstring() : text;
+}
+
 // After any change: what the turn's and the adjustment's choices do, the quality box for the types encoded at one,
 // the line under it (what is written, a file of that name already there), and Save for a name (and a size) that can
-// be.
+// be. With something in the size's box its options, its picture and its note show, and the dialog is as much higher.
 void UpdateSave(HWND dlg, SaveAsk& ask)
 {
     const UINT type = ChosenType(dlg);
@@ -6975,13 +7304,21 @@ void UpdateSave(HWND dlg, SaveAsk& ask)
                                   L"other programs show the original."
                                 : L"The adjustment in the pixels: every program shows it.");
     }
-    bool sizeOk = true;
-    if (ask.resize) {
-        ShowSizeNote(dlg, ask.size, ComboText(GetDlgItem(dlg, kFolderCombo)));
-        sizeOk = ask.size.shown.width != 0;
+    const std::wstring typed = TypedSize(dlg, ask);
+    if (ask.sized != !typed.empty()) {
+        ask.sized = !typed.empty();
+        PlaceParts(dlg, ask);
+        KeepOnMonitor(dlg);
     }
-    const bool copy = !ask.resize && pixelsAsTheyAre && ask.copyType && type == ask.copyType;
-    const bool blocks = !copy && !ask.resize && pixelsAsTheyAre && ask.jpegBlocks && type == kTypeJpeg;
+    ask.size.shown = {};
+    if (ask.sized) {
+        if (ask.size.askUpscaler) ask.size.upscalerNot = ask.size.askUpscaler();
+        ask.size.askUpscaler = nullptr;
+        ShowSizeNote(dlg, ask.size, typed);
+    }
+    const bool resized = ask.size.Changes(), sizeOk = !ask.sized || ask.size.shown.width;
+    const bool copy = !resized && pixelsAsTheyAre && ask.copyType && type == ask.copyType;
+    const bool blocks = !copy && !resized && pixelsAsTheyAre && ask.jpegBlocks && type == kTypeJpeg;
     const bool lossy = (type == kTypeJpeg || type == kTypeWebp || type == kTypeJxl) && !copy && !blocks;  // the quality's box
     EnableWindow(GetDlgItem(dlg, kSaveQualityLabel), lossy);
     EnableWindow(GetDlgItem(dlg, kSaveQuality), lossy);
@@ -7013,48 +7350,28 @@ void UpdateSave(HWND dlg, SaveAsk& ask)
     EnableWindow(GetDlgItem(dlg, IDOK), !name.empty() && sizeOk);
 }
 
-// The parts not wanted (the size but in Save resized as, where an adjustment goes when there is none) are hidden and
-// those under them go up; the dialog gets shorter by as much. Rows: the controls of each, top to bottom.
-void DropRows(HWND dlg, const std::vector<std::pair<std::vector<int>, bool>>& rows)
+// The size typed, taken from the list or made another way: its parts and the line on what is written, and the name given
+// follows it, photo_2 as it is and photo_800x600 in another size. A name typed stays; of one that still ends with the
+// size given only that changes (and comes back when the box was only emptied for another size).
+void SizeChanged(HWND dlg, SaveAsk& ask)
 {
-    RECT client{};
-    GetClientRect(dlg, &client);
-    std::vector<int> tops;
-    for (const auto& row : rows) {
-        int top = INT_MAX;
-        for (int id : row.first) {
-            RECT r{};
-            GetWindowRect(GetDlgItem(dlg, id), &r);
-            MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT*>(&r), 2);
-            top = std::min(top, int(r.top));
-        }
-        tops.push_back(top);
-    }
-    int shift = 0;
-    for (size_t i = 0; i < rows.size(); ++i) {
-        for (int id : rows[i].first) {
-            const HWND c = GetDlgItem(dlg, id);
-            if (!rows[i].second) {
-                ShowWindow(c, SW_HIDE);
-                EnableWindow(c, FALSE);
-                continue;
-            }
-            if (!shift) continue;
-            RECT r{};
-            GetWindowRect(c, &r);
-            MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT*>(&r), 2);
-            SetWindowPos(c, nullptr, r.left, r.top - shift, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-        if (!rows[i].second && i + 1 < rows.size()) shift += tops[i + 1] - tops[i];
-    }
-    if (!shift) return;
-    RECT win{};
-    GetWindowRect(dlg, &win);
-    SetWindowPos(dlg, nullptr, 0, 0, win.right - win.left, win.bottom - win.top - shift, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    UpdateSave(dlg, ask);
+    const std::wstring was = ask.sizeSuffix, now = SizeSuffix(ask);
+    if (now == was) return;
+    ask.sizeSuffix = now;
+    const std::wstring name = DlgText(dlg, kSaveName), ext = ExtensionOf(name);
+    std::wstring stem = ext.empty() ? name : name.substr(0, name.size() - ext.size() - 1);
+    const auto given = [&](const std::wstring& suffix) { return suffix.empty() ? ask.plain : ask.name + suffix; };
+    if (!was.empty() && stem != given(was) && stem.size() > was.size() && stem.compare(stem.size() - was.size(), std::wstring::npos, was) == 0)
+        ask.name = ask.plain = stem.substr(0, stem.size() - was.size());  // another name typed before the size: the one given from now on
+    if (stem != given(was)) return;
+    stem = given(now);
+    SetName(dlg, ask, stem + (ext.empty() ? L"" : L"." + ext), false);
 }
 
 // Save as's dialog, in parts one under the other: the file name, as Rename asks it (the part before the extension
-// selected; it goes in the folder of the file on screen); for Save resized as the size as its own dialog had it;
+// selected; it goes in the folder of the file on screen); the size (the image's own until one is typed or taken from
+// the list: then what to do when the ratio differs, what it is enlarged with, a picture and a note are under it);
 // where a turn goes and where an adjustment goes, when there are; the type and its quality, and a line on what is written; Save and
 // Cancel.
 INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
@@ -7063,9 +7380,7 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
     case WM_INITDIALOG: {
         SetWindowLongPtrW(dlg, DWLP_USER, lp);
         SaveAsk& ask = *reinterpret_cast<SaveAsk*>(lp);
-        if (ask.resize) SetWindowTextW(dlg, L"Save resized as");
-        // A floppy disk with a pen; resized: a frame with an arrow into its corner.
-        PlaceHeader(dlg, ask.resize ? L'\uEE49' : L'\uE792', ask.file, ask.dims, ask.folder, ask.header);
+        PlaceHeader(dlg, L'\uE792', ask.file, ask.dims, ask.folder, ask.header);
         // The types and the qualities of the first; where the adjustment goes.
         const HWND types = GetDlgItem(dlg, kSaveType);
         for (UINT t : ask.types) {
@@ -7077,46 +7392,35 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         FillQualities(GetDlgItem(dlg, kSaveQuality), ChosenType(dlg), ask.qualities, ask.quality, ask.lossless);
         CheckRadioButton(dlg, kSaveInPixels, kSaveInXmp, ask.xmpPossible && ask.inXmp ? kSaveInXmp : kSaveInPixels);
         if (!ask.xmpPossible) EnableWindow(GetDlgItem(dlg, kSaveInXmp), FALSE);
-        // The size, as Save resized as had it.
-        if (ask.resize) {
-            const HWND sizes = GetDlgItem(dlg, kFolderCombo);
-            CheckRadioButton(dlg, kSizeFitCrop, kSizeFitInside,
-                             ask.size.fit == ResizeFit::Stretch ? kSizeFitStretch : ask.size.fit == ResizeFit::Inside ? kSizeFitInside : kSizeFitCrop);
-            FillEnlarge(GetDlgItem(dlg, kEnlarge), ask.size.enlarge);
-            for (const std::wstring& s : ask.size.sizes) SendMessageW(sizes, CB_ADDSTRING, 0, LPARAM(s.c_str()));
-            SetWindowTextW(sizes, ask.size.text.c_str());
-            ShowSizeNote(dlg, ask.size, ask.size.text);
-            ask.sizeSuffix = SizeSuffix(ask);
-        }
-        DropRows(dlg, {{{kFolderIcon, kSaveWhere, kSaveSize, kSaveFolder}, true},
-                       {{kSaveRule0}, true},
-                       {{kSaveNameLabel, kSaveName}, true},
-                       {{kSaveRule1}, true},
-                       {{kSaveSizeLabel, kFolderCombo}, ask.resize},
-                       {{kSizeFitLabel, kSizeFitCrop, kSizeFitStretch, kSizeFitInside}, ask.resize},
-                       {{kEnlargeLabel, kEnlarge, kEnlargeNote}, ask.resize && ask.size.upscaler},
-                       {{kSizePreview}, ask.resize},
-                       {{kSizeNote}, ask.resize},
-                       {{kSaveRule2}, ask.resize},
-                       {{kSaveTurnLabel, kSaveInTag, kSaveTurnPixels}, ask.turn},
-                       {{kSaveTurnNote}, ask.turn},
-                       {{kSaveRuleTurn}, ask.turn},
-                       {{kSaveAdjustLabel, kSaveInXmp, kSaveInPixels}, ask.adjust},
-                       {{kSaveAdjustNote}, ask.adjust},
-                       {{kSaveRule3}, ask.adjust},
-                       {{kSaveTypeLabel, kSaveType, kSaveQualityLabel, kSaveQuality}, true},
-                       {{kSaveSummary}, true},
-                       {{kSaveRule4}, true},
-                       {{IDOK, IDCANCEL}, true}});
+        // The size: an empty box, which says in gray that the image stays as it is; the list has that first, then the
+        // sizes used.
+        const HWND sizes = GetDlgItem(dlg, kFolderCombo);
+        const std::wstring asItIs = AsItIs(ask);
+        CheckRadioButton(dlg, kSizeFitCrop, kSizeFitInside,
+                         ask.size.fit == ResizeFit::Stretch ? kSizeFitStretch : ask.size.fit == ResizeFit::Inside ? kSizeFitInside : kSizeFitCrop);
+        FillEnlarge(dlg, ask.size.enlarge);
+        SendMessageW(sizes, CB_ADDSTRING, 0, LPARAM(asItIs.c_str()));
+        for (const std::wstring& s : ask.size.sizes) SendMessageW(sizes, CB_ADDSTRING, 0, LPARAM(s.c_str()));
+        COMBOBOXINFO box{sizeof(box)};
+        if (GetComboBoxInfo(sizes, &box) && box.hwndItem) SendMessageW(box.hwndItem, EM_SETCUEBANNER, TRUE, LPARAM(asItIs.c_str()));
         const HWND edit = GetDlgItem(dlg, kSaveName);
         SendMessageW(edit, EM_LIMITTEXT, 255, 0);  // the longest name a folder takes
-        SetName(dlg, ask, ask.name + ask.sizeSuffix + L"." + ExtensionOfType(ChosenType(dlg)), true);
-        UpdateSave(dlg, ask);
+        SetName(dlg, ask, ask.plain + L"." + ExtensionOfType(ChosenType(dlg)), true);
+        // Over the middle of the window, and as high up as it must be for the size's parts to have their place under it.
+        ask.sized = true;
+        PlaceParts(dlg, ask);
         RECT owner{}, me{};
         GetWindowRect(GetWindow(dlg, GW_OWNER), &owner);
         GetWindowRect(dlg, &me);
+        const int high = me.bottom - me.top;
+        ask.sized = false;
+        PlaceParts(dlg, ask);
+        GetWindowRect(dlg, &me);
         SetWindowPos(dlg, nullptr, (owner.left + owner.right - (me.right - me.left)) / 2,
-                     (owner.top + owner.bottom - (me.bottom - me.top)) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                     (owner.top + owner.bottom - (me.bottom - me.top)) / 2, me.right - me.left, high, SWP_NOZORDER | SWP_NOACTIVATE);
+        KeepOnMonitor(dlg);
+        SetWindowPos(dlg, nullptr, 0, 0, me.right - me.left, me.bottom - me.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        UpdateSave(dlg, ask);
         SetFocus(edit);
         return FALSE;  // the focus is set
     }
@@ -7124,6 +7428,13 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         const auto* ask = reinterpret_cast<const SaveAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
         if (wp != kSizePreview || !ask) break;
         DrawSizePreview(*reinterpret_cast<const DRAWITEMSTRUCT*>(lp), ask->size);
+        return TRUE;
+    }
+    case kSizeAsItIs: {
+        auto* ask = reinterpret_cast<SaveAsk*>(GetWindowLongPtrW(dlg, DWLP_USER));
+        if (!ask || SendDlgItemMessageW(dlg, kFolderCombo, CB_GETCURSEL, 0, 0) > 0) return TRUE;  // (another line taken since)
+        SetDlgItemTextW(dlg, kFolderCombo, L"");
+        SizeChanged(dlg, *ask);
         return TRUE;
     }
     case WM_COMMAND: {
@@ -7167,7 +7478,7 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             UpdateSave(dlg, ask);
             return TRUE;
         }
-        if (((id == kSaveInPixels || id == kSaveInXmp) && code == BN_CLICKED) || (id == kEnlarge && code == CBN_SELCHANGE)) {
+        if (((id == kSaveInPixels || id == kSaveInXmp || id == kEnlargeUse) && code == BN_CLICKED) || (id == kEnlarge && code == CBN_SELCHANGE)) {
             UpdateSave(dlg, ask);
             return TRUE;
         }
@@ -7176,24 +7487,15 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             UpdateSave(dlg, ask);
             return TRUE;
         }
-        if ((id == kFolderCombo && (code == CBN_EDITCHANGE || code == CBN_SELCHANGE)) ||
+        if ((id == kFolderCombo && (code == CBN_EDITCHANGE || code == CBN_SELCHANGE || code == CBN_CLOSEUP)) ||
             ((id == kSizeFitCrop || id == kSizeFitStretch || id == kSizeFitInside) && code == BN_CLICKED)) {
-            if (id == kFolderCombo && code == CBN_SELCHANGE) {  // the box shows the item only after this
+            if (id == kFolderCombo && code != CBN_EDITCHANGE) {  // the box shows the item only after this
                 const LRESULT at = SendMessageW(sizes, CB_GETCURSEL, 0, 0);
-                if (at >= 0 && size_t(at) < ask.size.sizes.size()) SetWindowTextW(sizes, ask.size.sizes[size_t(at)].c_str());
+                if (at == 0) PostMessageW(dlg, kSizeAsItIs, 0, 0);  // the box empties once it has shown that line
+                if (at == 0 || code == CBN_CLOSEUP) return TRUE;
+                if (at > 0 && size_t(at) <= ask.size.sizes.size()) SetWindowTextW(sizes, ask.size.sizes[size_t(at) - 1].c_str());
             }
-            UpdateSave(dlg, ask);
-            // The size in the name follows the size, while the name still ends with the one given.
-            const std::wstring now = SizeSuffix(ask);
-            const std::wstring name = DlgText(dlg, kSaveName);
-            const std::wstring ext = ExtensionOf(name);
-            const std::wstring stem = ext.empty() ? name : name.substr(0, name.size() - ext.size() - 1);
-            if (now != ask.sizeSuffix && !ask.sizeSuffix.empty() && stem.size() >= ask.sizeSuffix.size() &&
-                stem.compare(stem.size() - ask.sizeSuffix.size(), std::wstring::npos, ask.sizeSuffix) == 0) {
-                SetName(dlg, ask, stem.substr(0, stem.size() - ask.sizeSuffix.size()) + now + (ext.empty() ? L"" : L"." + ext), false);
-                UpdateSave(dlg, ask);
-            }
-            ask.sizeSuffix = now;
+            SizeChanged(dlg, ask);
             return TRUE;
         }
         if (id == IDOK) {
@@ -7204,10 +7506,10 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             // The type of the extension typed (a .tiff is TIFF, whatever the list says).
             if (const UINT t = TypeOfExtension(ExtensionOf(ask.name))) ask.type = t;
             ask.inXmp = ask.adjust && IsDlgButtonChecked(dlg, kSaveInXmp) == BST_CHECKED;
-            if (ask.resize) {
+            if (const std::wstring typed = TypedSize(dlg, ask); !typed.empty()) {
                 std::wstring norm;
                 ask.size.fit = CheckedFit(dlg);
-                if (!ParseSize(ComboText(sizes), ask.size.width, ask.size.height, ask.size.fit, ask.size.result, norm, why)) return TRUE;
+                if (!ParseSize(typed, ask.size.width, ask.size.height, ask.size.fit, ask.size.result, norm, why)) return TRUE;
                 ask.size.text = norm;
                 if (ask.size.upscaler) ask.size.enlarge = ChosenEnlarge(dlg);
             }
@@ -7231,7 +7533,7 @@ INT_PTR CALLBACK SaveAsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 
 }  // namespace
 
-void App::SaveAs(bool resize)
+void App::SaveAs()
 {
     const ImagePtr img = SelectionImage();
     if (save_ || !img) return;
@@ -7249,8 +7551,8 @@ void App::SaveAs(bool resize)
     if (OrientationSwaps(view_.orientation)) std::swap(a.size.width, a.size.height);
     a.dims = std::wstring(hasRoi_ ? L"The selection: " : original_ ? L"Cropped: " : L"") + std::to_wstring(a.size.width) + L" \u00D7 " +
              std::to_wstring(a.size.height) + L" px";
-    // The name proposed: the file's, with what was done to it (the page, the part, the turn); the size follows in the
-    // dialog.
+    // The name proposed: the file's, with what was done to it (the page, the part, the turn); a size typed in the dialog
+    // goes after it there.
     std::wstring stem = currentPath_.empty() ? std::wstring(L"image") : StemOf(currentPath_);
     if (ExtensionOf(stem).size() && (ExtensionOf(currentPath_) == L"gz" || ExtensionOf(currentPath_) == L"zst")) stem = StemOf(stem);
     if (MultiPage()) stem += L"_p" + std::to_wstring(page_ + 1);
@@ -7269,11 +7571,10 @@ void App::SaveAs(bool resize)
     a.type = own && std::find(a.types.begin(), a.types.end(), own) != a.types.end() ? own : isFloat ? kTypeTiff : kTypePng;
     // A name of a file already there (the file itself, when nothing was cut or turned) gets a number: photo_2.jpg.
     // (Resized, the size in the name makes it another; one saved at that size before is asked about.)
-    if (!resize) {
-        const std::wstring ext = std::wstring(L".") + ExtensionOfType(a.type);
-        for (int n = 2; n < 1000 && GetFileAttributesW((a.folder + L"\\" + a.name + ext).c_str()) != INVALID_FILE_ATTRIBUTES; ++n)
-            a.name = stem + L"_" + std::to_wstring(n);
-    }
+    a.plain = stem;
+    const std::wstring ending = std::wstring(L".") + ExtensionOfType(a.type);
+    for (int n = 2; n < 1000 && GetFileAttributesW((a.folder + L"\\" + a.plain + ending).c_str()) != INVALID_FILE_ATTRIBUTES; ++n)
+        a.plain = stem + L"_" + std::to_wstring(n);
     a.quality = settings_.saveQuality;
     a.qualities = QualityChoices(a.quality);
     a.lossless = LosslessWebp(original_ ? *original_ : *image_) || LosslessJxl(original_ ? *original_ : *image_);  // a lossless WebP or JPEG XL stays so, unless asked
@@ -7283,21 +7584,19 @@ void App::SaveAs(bool resize)
     a.turn = view_.orientation != 1;
     if (!hasRoi_ && !original_ && !MultiPage() && ShownPage() == 0 && !image_->animated && !comic) a.copyType = own;
     a.jpegBlocks = JpegCropPossible();
-    a.resize = resize;
-    if (resize) {
-        const RecentSizes recent = LoadRecentSizes();
-        a.size.sizes = recent.sizes;
-        a.size.fit = recent.fit;
-        a.size.enlarge = recent.enlarge;
-        a.size.upscaler = UpscalerInstalled();
-        if (a.size.upscaler) a.size.upscalerNot = MeasuredImage(*image_) ? ImageUpscaler::Not(*image_) : ImageUpscaler::Not(*img);
-        if (!a.size.sizes.empty()) a.size.text = a.size.sizes.front();
-    }
+    const RecentSizes recent = LoadRecentSizes();
+    a.size.sizes = recent.sizes;
+    a.size.fit = recent.fit;
+    a.size.enlarge = recent.enlarge;
+    a.size.upscaler = UpscalerInstalled();
+    if (a.size.upscaler)
+        a.size.askUpscaler = [&] { return MeasuredImage(*image_) ? ImageUpscaler::Not(*image_) : ImageUpscaler::Not(*img); };
     const INT_PTR answer = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kSaveDialog), hwnd_, SaveAsProc, LPARAM(&a));
     a.header.Free();
     if (answer != IDOK) return;
     const bool remember = shot_.out.empty();
-    if (resize && remember) RememberSize(a.size.text, a.size.fit, a.size.enlarge);
+    const bool resized = a.size.Changes();
+    if (resized && remember) RememberSize(a.size.text, a.size.fit, a.size.enlarge);
     if ((a.type == kTypeJpeg || a.type == kTypeWebp || a.type == kTypeJxl) && a.quality != settings_.saveQuality) {
         settings_.saveQuality = a.quality;
         if (remember) settings_.Save(L"save-quality");
@@ -7307,7 +7606,7 @@ void App::SaveAs(bool resize)
         if (remember) settings_.Save(L"save-as-xmp");
     }
     const SizeResult& r = a.size.result;
-    const OutputSize size = resize ? OutputSize{r.width, r.height, r.cropX, r.cropY, r.cropW, r.cropH, a.size.enlarge} : OutputSize{};
+    const OutputSize size = resized ? OutputSize{r.width, r.height, r.cropX, r.cropY, r.cropW, r.cropH, a.size.enlarge} : OutputSize{};
     SaveOptions opt;
     opt.adjustInXmp = a.inXmp;
     opt.lossless = (a.type == kTypeWebp || a.type == kTypeJxl) && a.lossless;
@@ -7392,6 +7691,7 @@ INT_PTR CALLBACK SaveOverProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         CheckRadioButton(dlg, kSaveInPixels, kSaveInXmp, ask.xmpPossible && (ask.inXmp || !ask.pixelsPossible) ? kSaveInXmp : kSaveInPixels);
         EnableWindow(GetDlgItem(dlg, kSaveInXmp), ask.xmpPossible);
         EnableWindow(GetDlgItem(dlg, kSaveInPixels), ask.pixelsPossible);
+        AllRows all;
         DropRows(dlg, {{{kFolderIcon, kSaveWhere, kSaveSize, kSaveFolder}, true},
                        {{kSaveRule0}, true},
                        {{kSaveQuestion}, true},
@@ -7403,7 +7703,7 @@ INT_PTR CALLBACK SaveOverProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
                        {{kSaveAdjustLabel, kSaveInXmp, kSaveInPixels}, ask.adjust},
                        {{kSaveAdjustNote}, ask.adjust},
                        {{kSaveRule4}, true},
-                       {{IDOK, IDCANCEL}, true}});
+                       {{IDOK, IDCANCEL}, true}}, all);
         // The texts as high as their lines: a note as high as the longer of its two choices'.
         FitText(dlg, kSaveDetail, {ask.detail});
         if (ask.turn) FitText(dlg, kSaveTurnNote, {TurnNote(ask, true), TurnNote(ask, false)});
@@ -8319,7 +8619,7 @@ bool App::ToolPress(int x, int y, bool right, bool shift)
     if (!InToolPanel(x, y)) return false;
     if (tool_ == Tool::Stats) return true;  // the statistics only show: the pointer reads the histogram
     if (tool_ == Tool::Tag) {               // a row of the list: to that tag
-        if (const int t = TagRowAt(x, y); t >= 0) JumpToTag(t);
+        if (const int row = TagRowAt(x, y); row >= 0) JumpToTag(TagOfRow(row));
         return true;
     }
     if (PanelPress(x, y, right)) return true;
@@ -10839,14 +11139,18 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
     // Its XMP: the rating first (its stars take a click), then what other programs put there, the point tags and the
     // adjustment kept in it.
     std::wstring xmp;
+    const std::wstring af = FocusListed() ? L"AF" : L"";  // (with the tags, as in their list)
     if (image_ && !currentPath_.empty()) {
-        if (const FileXmp* fx = XmpOf(ShownFile())) {
+        const FileXmp* fx = XmpOf(ShownFile());
+        if (!fx && !af.empty()) xmp += line(L"Tags", af);
+        if (fx) {
             xmp += line(L"Rating", Stars(fx->rating));
             for (const XmpLine& l : fx->lines) {
                 const bool colour = l.label == L"Label" && (l.value == L"Red" || l.value == L"Yellow" || l.value == L"Green" ||
                                                              l.value == L"Blue" || l.value == L"Purple");
                 xmp += line(l.label, colour ? L"\u25CF " + l.value : l.value);  // the dot in the label's colour
             }
+            if (fx->tags.empty() && !af.empty()) xmp += line(L"Tags", af);
             if (!fx->tags.empty()) {
                 std::wstring names;  // the first labels, "..." for the others (D lists them all)
                 for (const XmpTag& t : fx->tags) {
@@ -10857,7 +11161,7 @@ std::wstring App::InfoText(std::vector<std::wstring>* links, int columns) const
                     }
                     names += (names.empty() ? L"" : L", ") + t.label;
                 }
-                xmp += line(L"Tags", std::to_wstring(fx->tags.size()) + (fx->tags.size() == 1 ? L" point" : L" points") +
+                xmp += line(L"Tags", (af.empty() ? af : af + L" + ") + std::to_wstring(fx->tags.size()) + (fx->tags.size() == 1 ? L" point" : L" points") +
                                          (names.empty() ? L"" : L"  (" + names + L")"));
             }
             if (!fx->kept.Empty()) {
@@ -11075,7 +11379,7 @@ bool App::TakeShot()
             line.center = shot_.profile[0];
             line.half = std::clamp(shot_.profile[1], 0, kMaxProfileHalf);
         }
-        OutputSize size;  // --resize: as Save resized as makes it of the selection (or the image) as shown
+        OutputSize size;  // --resize: as Save as makes it of the selection (or the image) as shown
         if (const ImagePtr sel = shot_.resize.empty() ? nullptr : SelectionImage()) {
             uint32_t w = sel->width, h = sel->height;
             if (OrientationSwaps(view_.orientation)) std::swap(w, h);
@@ -12384,6 +12688,7 @@ void App::DoCommand(uint32_t id)
     case IDC_DELETE:
         // D open with a tag selected: that tag (never the file).
         if (tool_ == Tool::Tag && ToolsShown() && tagSel_ >= 0 && ShownTags() && tagSel_ < int(ShownTags()->size())) RemoveTag(tagSel_);
+        else if (tool_ == Tool::Tag && ToolsShown() && tagSel_ == kFocusTag && FocusListed()) Toast(kFocusStays, 2200);
         else if (Picked()) DeletePicked();
         else DeleteCurrent();
         break;
@@ -12396,7 +12701,7 @@ void App::DoCommand(uint32_t id)
             LetGo(SliderKind::Info);
             slider_.spent = SliderKind::Info;
         } else if (pageRow_.on) PageRowHide();
-        else if (tool_ == Tool::Tag && tagSel_ >= 0) tagSel_ = -1;
+        else if (tool_ == Tool::Tag && tagSel_ != -1) tagSel_ = -1;
         else if (tool_ != Tool::None) SetTool(Tool::None);
         else if (hasRoi_) hasRoi_ = false;
         else if (batch_ && !batch_->cancel) CancelBatch();
@@ -12620,8 +12925,10 @@ void App::SetPointTags(bool on)
     Remember(L"point-tags");
     const std::vector<XmpTag>* tags = ShownTags();
     const size_t n = tags ? tags->size() : 0;
-    std::wstring what = on ? L"Point tags shown" : L"Point tags hidden: D (their tool) still shows them";
-    if (n) what += L"  \u00B7  " + std::to_wstring(n) + L" on this image";
+    std::wstring what = on ? L"Point tags and focus points shown" : L"Point tags and focus points hidden: D (the tags' tool) still shows them";
+    const bool af = FocusListed();
+    if (n || af) what += L"  \u00B7  " + (af ? std::wstring(n ? L"AF and " : L"AF") : std::wstring()) + (n ? std::to_wstring(n) + (n == 1 ? L" tag" : L" tags") : L"") + L" on this image";
+    if (on && !n && !af) what += L"  \u00B7  none on this image";
     Toast(what, 1600);
     if (!TagsShown()) tagHot_ = -1;
     Invalidate();
@@ -13196,8 +13503,9 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     // Q was a key of [Instance] before the File menu had it: its keys move here.
     cmds.push_back({IDM_OPEN_EXTERNAL, L"File", L"Open in e&xternal editor", L"Q", L"Instance", L"Open in external editor"});
     cmds.push_back({IDM_SAVE, L"File", L"&Save", L"^S", L"Instance", L"Save"});
-    cmds.push_back({IDM_SAVE_AS, L"File", L"Save &as ...", L"^+S"});
-    cmds.push_back({IDM_SAVE_RESIZED, L"File", L"Save resi&zed as ...", L"^+R"});
+    // Save resized as (Ctrl+Shift+R) was an item of its own until 1.8.6: the size is asked in Save as now, which has the
+    // keys of both (LoadKeys moves the second's to it).
+    cmds.push_back({IDM_SAVE_AS, L"File", L"Save &as ...", L"^+S, ^+R"});
     // F9 was Batch > Convert's until 1.7.15, free since: what it did to the images picked in the browse list is Save
     // to's now, with more done to them.
     cmds.push_back({IDM_SAVE_TO, L"File", L"Sa&ve to ...", L"F9"});
@@ -13240,7 +13548,7 @@ std::vector<KeyCommand> App::WindowKeyCommands()
     for (const Edge e : {Edge::Bottom, Edge::Right, Edge::Top, Edge::Left})
         cmds.push_back({IDM_NEXT_FRAME + 16 * uint32_t(e), L"View/Next frame", kNextFrameItems[uint32_t(e)], L""});
     cmds.push_back({kTitleBarCommand, L"View", L"Title ba&r", L"+Tab"});
-    cmds.push_back({IDM_SHOW_TAGS, L"View", L"Show point &tags", L"^+D", {}, {}, L"+D"});  // Shift+D: Pan right's now
+    cmds.push_back({IDM_SHOW_TAGS, L"View", L"Show point &tags and focus points", L"^+D", {}, {}, L"+D"});  // Shift+D: Pan right's now
     cmds.push_back({IDM_LENS, L"View", L"L&ens correction (camera RAW)", L"+L"});
     cmds.push_back({IDM_REDEVELOP, L"View", L"Re&develop RAW", L""});
     // The colour maps and their bar were items of View itself: keys written there move to the submenu.
@@ -13358,6 +13666,9 @@ void App::LoadKeys()
     // Highlights / Shadows (H) and Exposure / Gamma (X) were two squares until 1.7.2: one strip now, the tone levels,
     // with the keys of both (its item was the first's).
     Keymap::Merge(L"Adjust", L"Exposure / Gamma", L"Highlights / Shadows");
+    // Save resized as until 1.8.6: Save as asks the size now.
+    Keymap::Merge(L"File", L"Save resized as ...", L"Save as ...");
+    Keymap::Rename(L"View", L"Show point tags", L"Show point tags and focus points");  // one switch for both since 1.8.7
     // Batch > Convert (F9) until 1.7.15, the rest of the Batch menu until 1.7.17, when Copy to and Move to lost their
     // Format box too: they take the files as they are, and Save to (F9) makes new ones of the images picked in the
     // browse list, converted, the colour edit their XMP kept in the pixels, in a size. Esc still stops a job. The
@@ -13408,7 +13719,6 @@ void App::BuildWindowMenu()
     AppendMenuW(fileMenu_, MF_SEPARATOR, 0, nullptr);
     item(fileMenu_, IDM_SAVE);
     item(fileMenu_, IDM_SAVE_AS);
-    item(fileMenu_, IDM_SAVE_RESIZED);
     item(fileMenu_, IDM_SAVE_TO);
     viewMenu_ = CreatePopupMenu();
     item(viewMenu_, IDM_FIT);
@@ -13628,7 +13938,6 @@ void App::SyncWindowMenu()
     EnableMenuItem(fileMenu_, IDM_COPY_TO, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(fileMenu_, IDM_SAVE, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(fileMenu_, IDM_SAVE_AS, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
-    EnableMenuItem(fileMenu_, IDM_SAVE_RESIZED, MF_BYCOMMAND | (saveable ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(fileMenu_, IDM_SAVE_TO, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(fileMenu_, IDM_SHOW_IN_EXPLORER, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(fileMenu_, IDM_COPY_FILE, MF_BYCOMMAND | (currentPath_.empty() ? MF_GRAYED : MF_ENABLED));
@@ -13680,7 +13989,6 @@ bool App::OnWindowMenu(UINT id)
     else if (id == IDM_MOVE_LAST || id == IDM_COPY_LAST) SendCurrent(id == IDM_MOVE_LAST, false);
     else if (id == IDM_SAVE) Save();
     else if (id == IDM_SAVE_AS) SaveAs();
-    else if (id == IDM_SAVE_RESIZED) SaveResizedAs();
     else if (id == IDM_SAVE_TO) SaveTo();
     else if (id == IDM_SHOW_IN_EXPLORER) ShowInExplorer();
     else if (id == IDM_COPY_FILE) CopyShownFile();
@@ -14476,7 +14784,7 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
             toolHot_ = ToolIconAt(x, y);
             navHot_ = toolHot_ < 0 && NavigatorAt(x, y);
             tagHot_ = toolHot_ < 0 && !navHot_ ? TagAt(x, y) : -1;
-            barHot_ = toolHot_ < 0 && tagHot_ < 0 ? ColorBarHit(x, y) : -1;
+            barHot_ = toolHot_ < 0 && tagHot_ == -1 ? ColorBarHit(x, y) : -1;
             panelHot_ = InToolPanel(x, y) ? PanelButtonAt(x, y) : -1;
             if (tool_ == Tool::Curve && panelHot_ < 0 && InToolPanel(x, y)) UpdateCurveHot(x, y);
             else curveHot_ = -1;
@@ -14600,12 +14908,16 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
         }
         if (ClassicDoubleClick(x, y)) return 0;  // on a slider: its value back
         if (LevelsDoubleClick(x, y)) return 0;  // on the levels strip: a handle's values back, elsewhere all of them
+        if (const int row = ToolsShown() ? TagRowAt(x, y) : -1; row >= 0) {  // D: on a tag's row, its label as on the tag
+            EditTagLabel(TagOfRow(row));
+            return 0;
+        }
         if (ToolPress(x, y, false, (wp & MK_SHIFT) != 0)) return 0;    // in a panel, a quick second click is a click
         if (NavigatorPress(x, y)) return 0;        // on the navigator too
         if (ColorBarPress(x, y, false)) return 0;  // two quick clicks on the bar: a click
         if (!(wp & MK_SHIFT) && MeasurePress(x, y)) return 0;  // L, K: a quick second click puts the line too
         if (tool_ == Tool::Tag && ToolsShown()) {         // D: two quick clicks on a tag: its label
-            if (const int t = TagAt(x, y); t >= 0) EditTagLabel(t);
+            if (const int t = TagAt(x, y); t != -1) EditTagLabel(t);
             return 0;
         }
         if (IsMeasure(tool_) && ToolsShown()) return 0;  // N: two quick clicks are no selection, nor full screen
@@ -14671,6 +14983,10 @@ LRESULT App::Handle(UINT msg, WPARAM wp, LPARAM lp)
                 return TRUE;
             }
             if (idle && NavigatorAt(p.x, p.y) && !InToolPanel(p.x, p.y)) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+            }
+            if (idle && tool_ == Tool::Tag && ToolsShown() && TagAt(p.x, p.y) == kFocusTag) {  // AF: a click selects it
                 SetCursor(LoadCursorW(nullptr, IDC_HAND));
                 return TRUE;
             }

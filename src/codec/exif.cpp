@@ -818,6 +818,338 @@ Image::ExifSpace ExifColorSpace(const uint8_t* tiff, size_t n)
     return S::None;
 }
 
+// ---- Where the camera focused
+namespace {
+
+// What a file records of it, of the picture as it is stored (before the orientation tag turns it): x right and y down.
+struct AfRecord {
+    struct Area {
+        double x, y, w, h;  // the centre and the size (0: not recorded), in the frame's units
+        bool sharp;
+    };
+    double w = 0, h = 0;  // the frame
+    double shape = 0;     // width over height of the picture, where the frame has another (0: the frame's)
+    std::vector<Area> areas;
+};
+
+enum class Maker { None, Canon, Nikon, Sony, Fujifilm, Panasonic, Olympus };
+
+// The makernote's directory, and the structure its offsets count in: the EXIF's, or one of its own. cr3: a CR3's, in a
+// box of its own.
+Maker OpenMaker(const Dir& ifd0, const Dir& exif, const Tiff& cr3, Dir& m)
+{
+    if (cr3.p) {
+        m.t = cr3;
+        return ReadIfd(m.t, m.t.First(), m.e) ? Maker::Canon : Maker::None;
+    }
+    const Entry* e = Find(exif, 0x927C);
+    if (!e || e->count < 18) return Maker::None;
+    const uint8_t* p = exif.t.p + e->at;
+    const size_t rest = exif.t.n - e->at;
+    const auto starts = [&](const char* s, size_t n) { return !std::memcmp(p, s, n); };
+    const auto own = [&](bool le, uint64_t dir, Maker maker) {
+        m.t = {};
+        m.t.p = p;
+        m.t.n = rest;
+        m.t.le = le;
+        return ReadIfd(m.t, dir, m.e) ? maker : Maker::None;
+    };
+    const auto shared = [&](size_t head, Maker maker) {
+        m.t = exif.t;
+        m.t.big = false;
+        return ReadIfd(m.t, e->at + head, m.e) ? maker : Maker::None;
+    };
+    if (starts("Nikon\0\2", 7)) return OpenTiff(p + 10, rest - 10, m.t) && ReadIfd(m.t, m.t.First(), m.e) ? Maker::Nikon : Maker::None;
+    if (starts("FUJIFILM", 8)) return own(true, ReadLE32(p + 8), Maker::Fujifilm);
+    if (starts("OLYMPUS\0", 8)) return own(p[8] == 'I', 12, Maker::Olympus);
+    if (starts("OM SYSTEM\0", 10)) return own(p[12] == 'I', 16, Maker::Olympus);
+    if (starts("Panasonic\0\0\0", 12)) return shared(12, Maker::Panasonic);
+    if (starts("SONY DSC \0\0\0", 12) || starts("SONY CAM \0\0\0", 12)) return shared(12, Maker::Sony);
+    const std::wstring make = Text(ifd0, 0x010F);
+    if (make.rfind(L"Canon", 0) == 0) return shared(0, Maker::Canon);
+    if (make.rfind(L"SONY", 0) == 0) return shared(0, Maker::Sony);
+    return Maker::None;
+}
+
+// Canon's AFInfo2 (0x0026, in some models 0x003C) and the AFInfo before it (0x0012): 16-bit numbers one after another,
+// the count of points, the picture's size, the frame (in a compact camera not of the picture's shape: 100 x 100, 1536 x 230),
+// then a list a field (their sizes, of AFInfo one size for all; x; y; a bit a point for those in focus, and an EOS's for
+// those chosen). A point's place is its centre from the frame's: y up in an EOS, down in the others.
+void CanonFocus(const Dir& m, bool eos, AfRecord& f)
+{
+    for (const uint16_t tag : {uint16_t(0x0026), uint16_t(0x003C), uint16_t(0x0012)}) {
+        const Entry* e = Find(m, tag);
+        if (!e) continue;
+        const size_t count = size_t(e->count) * TypeSize(e->type) / 2;
+        const auto at = [&](size_t i) { return m.t.U16(e->at + i * 2); };
+        const bool old = tag == 0x0012;
+        if (count < 12) continue;
+        if (!old && at(1) == 0) return;  // focused by hand
+        const size_t n = at(old ? 0 : 2), words = (n + 15) / 16, sizes = 8, xs = old ? 8 : sizes + 2 * n, ys = xs + n, sharp = ys + n;
+        if (!n || n > 5000 || sharp + words > count) continue;
+        const double pw = at(old ? 2 : 4), ph = at(old ? 3 : 5);
+        if (!(pw > 0 && ph > 0)) continue;
+        f.shape = pw / ph;
+        f.w = at(old ? 4 : 6);
+        f.h = at(old ? 5 : 7);
+        if (f.w < 100 || f.h < 100) f.w = pw, f.h = ph;  // (an EOS 5D's AF frame is none)
+        const size_t chosen = sharp + words;
+        for (int pass = 0; pass < (eos && chosen + words <= count ? 2 : 1) && f.areas.empty(); ++pass)
+            for (size_t i = 0; i < n; ++i) {
+                if (!(at((pass ? chosen : sharp) + i / 16) >> (i % 16) & 1)) continue;
+                const double w = at(old ? 6 : sizes + i), h = at(old ? 7 : sizes + n + i);
+                const double x = int16_t(at(xs + i)), y = int16_t(at(ys + i));
+                if (w > 0 && h > 0) f.areas.push_back({f.w / 2 + x, f.h / 2 + (eos ? -y : y), w, h, pass == 0});
+            }
+        if (!f.areas.empty()) return;
+    }
+}
+
+// Nikon's AFInfo2 (0x00B7), by its version: the frame, the area's centre and its size, 16 bits each. They are of contrast
+// detection (live view) in the DSLRs, whose viewfinder's points are only numbers; a Z says whether it gives them.
+void NikonFocus(const Dir& m, AfRecord& f)
+{
+    const Entry* e = Find(m, 0x00B7);
+    if (!e || TypeSize(e->type) != 1 || e->count < 30) return;
+    if (Text(m, 0x0007).rfind(L"M", 0) == 0) return;  // (MANUAL, MF: by hand)
+    const uint8_t* b = m.t.p + e->at;
+    int version = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (b[i] < '0' || b[i] > '9') return;
+        version = version * 10 + (b[i] - '0');
+    }
+    size_t at = 0, sharp = 0;  // where the six numbers are, and the byte that says it is in focus (0: none)
+    bool given = false;
+    if (version == 100) at = 16, sharp = 28, given = b[4] != 0;
+    else if (version == 101) at = 70, sharp = 82, given = b[4] != 0;
+    else if (version >= 300 && version < 400) at = 42, given = b[7] == 1;
+    else if (version >= 400 && version < 500) at = 62, sharp = 74, given = b[7] == 1;
+    if (!given || e->count < std::max(at + 12, sharp + 1)) return;
+    const auto value = [&](size_t i) { return double(m.t.U16(e->at + at + i * 2)); };
+    f.w = value(0);
+    f.h = value(1);
+    if (value(2) > 0 && value(3) > 0) f.areas.push_back({value(2), value(3), value(4), value(5), !sharp || b[sharp] != 0});
+}
+
+// Sony: the frame and the spot in it (FocusLocation, 0x2027), and the size of the frame drawn round it (0x2037, when its
+// third number is not 0).
+void SonyFocus(const Dir& m, AfRecord& f)
+{
+    const Entry* e = Find(m, 0x2027);
+    double mode = -1;
+    if (!e || size_t(e->count) * TypeSize(e->type) < 8 || (Number(m, 0x201B, mode) && mode == 0)) return;  // (0: by hand)
+    const auto value = [&](const Entry* of, size_t i) { return double(m.t.U16(of->at + i * 2)); };
+    f.w = value(e, 0);
+    f.h = value(e, 1);
+    const Entry* s = Find(m, 0x2037);
+    const bool sized = s && size_t(s->count) * TypeSize(s->type) >= 6 && value(s, 2) != 0;
+    if (value(e, 2) > 0 && value(e, 3) > 0) f.areas.push_back({value(e, 2), value(e, 3), sized ? value(s, 0) : 0, sized ? value(s, 1) : 0, true});
+}
+
+// Olympus and OM System: in the camera settings (0x2020), an OM's target (0x030A: the frame, then the area's corner and size),
+// else the areas it looked at (0x0304: each two corners, a byte a number) and the point it found (0x0305: two corners, or the
+// centre twice, as parts): a subject it followed is elsewhere than its one area. Those parts are of the sensor's 4:3, whatever
+// shape the picture was taken in.
+void OlympusFocus(const Dir& m, AfRecord& f)
+{
+    const Entry* c = Find(m, 0x2020);
+    Dir s;
+    s.t = m.t;
+    double v = 0;
+    if (!c || !ReadIfd(s.t, c->type == 4 || c->type == 13 ? m.t.U32(c->at) : c->at, s.e)) return;
+    if (Number(s, 0x0301, v) && v == 10) return;  // by hand
+    if (const Entry* t = Find(s, 0x030A); t && size_t(t->count) * TypeSize(t->type) >= 12) {
+        const auto value = [&](size_t i) { return double(s.t.U16(t->at + i * 2)); };
+        if (value(0) > 0 && value(1) > 0 && value(4) > 0 && value(5) > 0) {
+            f.w = value(0);
+            f.h = value(1);
+            f.areas.push_back({value(2) + value(4) / 2, value(3) + value(5) / 2, value(4), value(5), true});
+            return;
+        }
+    }
+    f.w = 4;
+    f.h = 3;
+    if (const Entry* areas = Find(s, 0x0304); areas && areas->type == 4)
+        for (uint32_t i = 0; i < std::min(areas->count, 64u); ++i) {
+            const uint32_t a = s.t.U32(areas->at + size_t(i) * 4);
+            const double x0 = a >> 24, y0 = a >> 16 & 255, x1 = a >> 8 & 255, y1 = a & 255;
+            if (x1 > x0 && y1 > y0) f.areas.push_back({(x0 + x1) / 510 * f.w, (y0 + y1) / 510 * f.h, (x1 - x0) / 255 * f.w, (y1 - y0) / 255 * f.h, true});
+        }
+    double p[4];
+    const Entry* point = Find(s, 0x0305);
+    if (f.areas.size() > 1 || !Number(s.t, point, 1, p[0]) || !Number(s.t, point, 2, p[1]) || !Number(s.t, point, 3, p[2]) || !Number(s.t, point, 4, p[3]) ||
+        !(p[0] > 0 && p[1] > 0))
+        return;
+    if (f.areas.empty()) f.areas.push_back({0, 0, std::abs(p[2] - p[0]) * f.w, std::abs(p[3] - p[1]) * f.h, true});
+    f.areas[0].x = (p[0] + p[2]) / 2 * f.w;
+    f.areas[0].y = (p[1] + p[3]) / 2 * f.h;
+}
+
+std::shared_ptr<const FocusPoints> FocusOf(const Dir& ifd0, const Dir& exif, const Tiff& cr3)
+{
+    AfRecord f;
+    // The picture's size as EXIF has it: the frame of what is recorded in its pixels or as parts of it. Cameras store it lying
+    // down, with a tag that turns it; one that stands has been turned since, and the spot was not.
+    double pw = 0, ph = 0, v = 0;
+    if (!Number(exif, 0xA002, pw) || !Number(exif, 0xA003, ph) || pw < ph) pw = ph = 0;
+    const auto picture = [&] { f.w = pw; f.h = ph; };
+    Dir m;
+    switch (OpenMaker(ifd0, exif, cr3, m)) {
+    case Maker::Canon: CanonFocus(m, Text(ifd0, 0x0110).find(L"EOS") != std::wstring::npos, f); break;
+    case Maker::Nikon: NikonFocus(m, f); break;
+    case Maker::Sony: SonyFocus(m, f); break;
+    case Maker::Fujifilm: {  // the pixel (0x1023); by hand: 0x1021 is 1
+        double x = 0, y = 0;
+        const Entry* e = Find(m, 0x1023);
+        picture();
+        if (!(Number(m, 0x1021, v) && v == 1) && Number(m.t, e, 0, x) && Number(m.t, e, 1, y) && x > 0 && y > 0) f.areas.push_back({x, y, 0, 0, true});
+        break;
+    }
+    case Maker::Panasonic: {  // the centre (0x004D) and the size (0x00DE) as parts of the picture, far over 1 where there is none
+        double x = 0, y = 0, w = 0, h = 0;
+        const Entry* e = Find(m, 0x004D);
+        const Entry* s = Find(m, 0x00DE);
+        picture();
+        if (Number(m, 0x0007, v) && v == 2) break;  // by hand
+        if (!Number(m.t, e, 0, x) || !Number(m.t, e, 1, y) || !(x > 0 && y > 0 && x < 1 && y < 1)) break;
+        if (!Number(m.t, s, 0, w) || !Number(m.t, s, 1, h) || w > 1 || h > 1) w = h = 0;
+        f.areas.push_back({x * pw, y * ph, w * pw, h * ph, true});
+        break;
+    }
+    case Maker::Olympus: OlympusFocus(m, f); break;
+    case Maker::None: break;
+    }
+    // EXIF's own: the subject's area (a point, a circle or a rectangle, by how many numbers it has) or its place.
+    if (f.areas.empty()) {
+        const Entry* e = Find(exif, 0x9214);
+        if (!e || e->count < 2 || e->count > 4) e = Find(exif, 0xA214);
+        double a[4] = {};
+        uint32_t n = 0;
+        while (n < 4 && Number(exif.t, e, n, a[n])) ++n;
+        picture();
+        f.shape = 0;
+        if (n >= 2 && a[0] > 0 && a[1] > 0) f.areas.push_back({a[0], a[1], n >= 3 ? a[2] : 0, n == 4 ? a[3] : n == 3 ? a[2] : 0, true});
+    }
+    if (f.areas.empty() || !(f.w > 0 && f.h > 0)) return nullptr;
+    // As the picture is shown: turned by its orientation tag.
+    int o = Number(ifd0, 0x0112, v) && v >= 1 && v <= 8 ? int(v) : 1;
+    auto out = std::make_shared<FocusPoints>();
+    const double shape = f.shape > 0 ? f.shape : f.w / f.h;
+    out->aspect = float(OrientationSwaps(o) ? 1 / shape : shape);
+    for (const AfRecord::Area& a : f.areas) {
+        double x = a.x / f.w, y = a.y / f.h, w = a.w / f.w, h = a.h / f.h;
+        if (!(x >= 0 && y >= 0 && x <= 1 && y <= 1 && w <= 1 && h <= 1)) continue;  // not of this picture
+        if (o == 2 || o == 3) x = 1 - x;
+        if (o == 3 || o == 4) y = 1 - y;
+        if (OrientationSwaps(o)) {  // the axes trade places (5); then across (6), both (7), down (8)
+            std::swap(x, y);
+            std::swap(w, h);
+            if (o == 6 || o == 7) x = 1 - x;
+            if (o == 7 || o == 8) y = 1 - y;
+        }
+        out->points.push_back({float(x), float(y), float(w), float(h), a.sharp});
+    }
+    return out->points.empty() ? nullptr : out;
+}
+
+// The camera's picture in a RAW that keeps its EXIF there alone: Fujifilm's RAF (where its header says), Panasonic's RW2
+// (IFD0's tag 0x002E).
+bool PictureInRaw(const uint8_t* d, size_t n, const uint8_t*& jpeg, size_t& size)
+{
+    uint64_t at = 0, bytes = 0;
+    if (n > 92 && !std::memcmp(d, "FUJIFILMCCD-RAW ", 16)) {
+        at = ReadBE32(d + 84);
+        bytes = ReadBE32(d + 88);
+    } else if (n > 8 && d[0] == 'I' && d[1] == 'I' && ReadLE16(d + 2) == 0x55) {
+        Tiff t;
+        t.p = d;
+        t.n = n;
+        Dir ifd0;
+        ifd0.t = t;
+        if (!ReadIfd(t, t.First(), ifd0.e)) return false;
+        const Entry* e = Find(ifd0, 0x002E);
+        if (!e || TypeSize(e->type) != 1) return false;
+        at = e->at;
+        bytes = e->count;
+    }
+    if (bytes < 4 || at > n || bytes > n - at || d[at] != 0xFF || d[at + 1] != 0xD8) return false;
+    jpeg = d + at;
+    size = size_t(bytes);
+    return true;
+}
+
+}  // namespace
+
+void FitFocusPoints(uint8_t* tiff, size_t n, bool reframed, double sx, double sy)
+{
+    Tiff t;
+    Dir ifd0, exif, gps, m;
+    if (!OpenTiff(tiff, n, t) || !ReadDirs(t, 0, ifd0, exif, gps)) return;
+    const auto put = [&](const Dir& d, const Entry& e, uint32_t i, uint16_t v) {
+        uint8_t* p = const_cast<uint8_t*>(d.t.p) + e.at + size_t(i) * 2;  // (in tiff, which is the caller's to write)
+        p[d.t.le ? 0 : 1] = uint8_t(v);
+        p[d.t.le ? 1 : 0] = uint8_t(v >> 8);
+    };
+    // What is in the picture's pixels (16 bits each, x first): scaled, a circle's diameter as its x.
+    const auto fit = [&](const Dir& d, uint16_t tag) {
+        const Entry* e = Find(d, tag);
+        if (!e || e->type != 3 || e->count > 4) return;
+        for (uint32_t i = 0; i < e->count; ++i)
+            put(d, *e, i, reframed ? uint16_t(0) : uint16_t(std::clamp(std::lround(d.t.U16(e->at + size_t(i) * 2) * (i & 1 ? sy : sx)), 0L, 65535L)));
+    };
+    const auto clear = [&](const Dir& d, uint16_t tag, size_t from = 0) {
+        const Entry* e = Find(d, tag);
+        const size_t bytes = e ? size_t(e->count) * TypeSize(e->type) : 0;
+        if (bytes > from) std::memset(const_cast<uint8_t*>(d.t.p) + e->at + from, 0, bytes - from);
+    };
+    fit(exif, 0x9214);
+    fit(exif, 0xA214);
+    const Maker maker = OpenMaker(ifd0, exif, {}, m);
+    if (maker == Maker::Fujifilm) fit(m, 0x1023);
+    if (!reframed) return;  // (the others' have a frame of their own)
+    switch (maker) {
+    case Maker::Canon:
+        for (const uint16_t tag : {uint16_t(0x0026), uint16_t(0x003C), uint16_t(0x0012)}) clear(m, tag);
+        break;
+    case Maker::Nikon: clear(m, 0x00B7, 4); break;  // (its version stays)
+    case Maker::Sony: clear(m, 0x2027); break;
+    case Maker::Panasonic: clear(m, 0x004D); break;
+    case Maker::Olympus: {
+        const Entry* c = Find(m, 0x2020);
+        Dir s;
+        s.t = m.t;
+        if (c && ReadIfd(s.t, c->type == 4 || c->type == 13 ? m.t.U32(c->at) : c->at, s.e))
+            for (const uint16_t tag : {uint16_t(0x0304), uint16_t(0x0305), uint16_t(0x030A)}) clear(s, tag);
+        break;
+    }
+    default: break;
+    }
+}
+
+std::shared_ptr<const FocusPoints> ReadFocusPoints(const uint8_t* data, size_t size, const std::wstring& name, uint32_t page, const Buffer& exif)
+{
+    const FileFormat format = DetectFormat(data, size, ExtensionOf(name));
+    Tiff t, cr3;
+    Dir ifd0, exifDir, gps;
+    const auto block = [&](const Buffer& b) {
+        return OpenTiff(b.data(), b.size(), t) && ReadDirs(t, 0, ifd0, exifDir, gps) ? FocusOf(ifd0, exifDir, cr3) : nullptr;
+    };
+    if (format == FileFormat::RAW) {
+        if (RawDirs(data, size, ifd0, exifDir, gps, &cr3)) return FocusOf(ifd0, exifDir, cr3);
+        const uint8_t* jpeg = nullptr;
+        size_t n = 0;
+        if (!PictureInRaw(data, size, jpeg, n)) return nullptr;
+        SourceMeta meta;
+        ReadSourceMeta(jpeg, n, L"picture.jpg", meta);
+        cr3 = {};
+        return block(meta.exif);
+    }
+    if (format == FileFormat::TIFF)
+        return OpenTiff(data, size, t) && ReadDirs(t, TiffPageDirectory(data, size, page), ifd0, exifDir, gps) ? FocusOf(ifd0, exifDir, cr3) : nullptr;
+    if (Buffer own; format == FileFormat::JXL && exif.empty()) return JxlExif(data, size, own) ? block(own) : nullptr;
+    return block(exif);
+}
+
 std::vector<ExifLine> DescribeExif(const uint8_t* tiff, size_t n, uint32_t page)
 {
     Tiff t;

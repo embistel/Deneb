@@ -324,7 +324,7 @@ const wchar_t* const kRecentSection = L"Recent folders";
 const wchar_t* const kSlotSection = L"Folder slots";
 const wchar_t* const kSizeSection = L"Resize";
 constexpr uint32_t kDefaultHistory = 10, kMaxHistory = 100;
-// The sizes Save resized as offers before any has been used: common screens, then scales, so the list shows that a
+// The sizes Save as offers before any has been used: common screens, then scales, so the list shows that a
 // size may be a percentage too.
 const wchar_t* const kFormulaSection = L"Band maths";
 const wchar_t* const kPresetFormulas[] = {L"(b4-b1)/(b4+b1)", L"b1/b2", L"10*log10(b1)", L"sqrt(b1^2+b2^2)", L"b1*3.28084"};

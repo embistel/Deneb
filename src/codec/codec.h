@@ -376,6 +376,9 @@ struct SourceMeta {
     // The orientation tag written (EXIF-style 1..8): the pixels are to be shown turned so. ReadSourceMeta leaves it;
     // the EXIF carried gets it (PatchExifForSave set it to 1), or an EXIF of it alone; a TIFF its own tag.
     int orientation = 1;
+    // Set by who writes: the pixels are a part of the file's picture, or turned by half or mirrored: what the EXIF says of
+    // where the camera focused is not carried (FitFocusPoints).
+    bool reframed = false;
     bool wantExif = true;  // in: false when only the profile is asked for (opening an image), where the EXIF takes a look of its own
 };
 // ICC and EXIF of a JPEG, PNG, TIFF, WebP, AVIF, HEIF, JPEG XL, JPEG 2000, PSD or camera RAW file (a RAW's EXIF only: it
@@ -389,8 +392,9 @@ void ReadSourceMeta(const uint8_t* data, size_t size, const std::wstring& name, 
 // RGB) or an RGB file whose pixels Deneb found gray fails it, and is saved without its profile.
 bool IccFits(const Buffer& icc, const Image& img);
 // The EXIF of a re-encoded image of w x h pixels: orientation 1 (the pixels are written as Deneb shows them), the
-// thumbnail of the whole image unlinked, PixelXDimension / PixelYDimension set to w x h. Cleared when not EXIF.
-void PatchExifForSave(Buffer& exif, uint32_t w, uint32_t h);
+// thumbnail of the whole image unlinked, PixelXDimension / PixelYDimension set to w x h, where the camera focused fitted
+// to them (reframed: SourceMeta's). Cleared when not EXIF.
+void PatchExifForSave(Buffer& exif, uint32_t w, uint32_t h, bool reframed);
 // ---- EXIF made or placed anew (codec/exif.cpp): the makernote goes along where its offsets can be made right (Nikon,
 // Fujifilm, Olympus, Pentax, Apple, Canon, Sony, Panasonic), else it is left out rather than broken.
 // A camera RAW's own EXIF as a block (sRGB as its colour space, which it is developed in); false: it has none (RAF, RW2).
@@ -429,6 +433,14 @@ std::vector<ExifLine> DescribeExif(const uint8_t* tiff, size_t n, uint32_t page 
 // found: the file has EXIF at all (lines may still be empty). Reads only the file's headers, as ReadSourceMeta.
 std::vector<ExifLine> ReadExifLines(const std::wstring& path, uint32_t page, bool& found);
 std::vector<ExifLine> ReadExifLines(const uint8_t* data, size_t size, const std::wstring& name, uint32_t page, bool& found);
+// Where the camera focused, as its file says: what the makernote of a Canon, Nikon, Sony, Fujifilm, Panasonic or Olympus /
+// OM camera records, else EXIF's own subject area (phones). Null: nothing of it, focused by hand, or a point that is only
+// named (most of Nikon's DSLRs: which of the viewfinder's points, not where it is). exif: the file's EXIF block as
+// ReadSourceMeta found it (a TIFF file and a camera RAW are read themselves, a JPEG XL file's is looked for here).
+std::shared_ptr<const FocusPoints> ReadFocusPoints(const uint8_t* data, size_t size, const std::wstring& name, uint32_t page, const Buffer& exif);
+// That record in the EXIF block tiff[0, n) of a picture written anew, in place: the pixels it names scaled by sx and sy, or
+// (reframed: the picture is no longer framed as the camera took it) all of it set to zero, as other programs read it too.
+void FitFocusPoints(uint8_t* tiff, size_t n, bool reframed, double sx, double sy);
 // Where a map is on the earth (Image::geo, geo.h), for the same section: its CRS, projection and datum, the size of a
 // pixel, its corners' and centre's longitude and latitude (a click on the centre opens the map), the area it covers,
 // its bands' names and units, where it was read from. codec/georef.cpp.

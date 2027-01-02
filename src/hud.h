@@ -142,14 +142,16 @@ public:
     // up). The text stays in the window and out of avoid (the tag panel); the triangle stays on the spot.
     // state: 0, 1 under the pointer, 2 selected; faint: the tool closed. Returns the text and triangle's bounds,
     // where a press takes the tag.
-    D2D1_RECT_F TagMarker(float x, float y, int number, const std::wstring& label, int state, bool faint,
-                          const D2D1_RECT_F* avoid = nullptr);
+    D2D1_RECT_F TagMarker(float x, float y, const std::wstring& name, const std::wstring& label, int state, bool faint,
+                          const D2D1_RECT_F* avoid = nullptr, bool ofCamera = false);
+    // Where the camera focused (client px): the corners of a frame, green; faint and white when it was not said to be sharp there.
+    void FocusFrame(float x0, float y0, float x1, float y1, bool sharp, int state);
     // The point tags' panel (D): the title, a row a tag from first (its number, label and where it is), the selected
     // one and the one under the pointer lit, the hint at the bottom.
     struct TagListView {
         D2D1_RECT_F box{};
         std::wstring title, hint;
-        std::vector<std::wstring> labels, where;
+        std::vector<std::wstring> names, labels, where;  // (a name: a tag's number, or AF)
         int first = 0, selected = -1, hot = -1;
         float listTop = 0, rowH = 0, hintTop = 0;
     };

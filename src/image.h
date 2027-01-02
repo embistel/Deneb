@@ -106,6 +106,17 @@ public:
 };
 
 struct GeoRef;  // geo.h
+
+// Where the camera focused (ReadFocusPoints): each spot's centre and size, normalised (0..1) to the whole image as Deneb
+// shows it unturned (as a point tag, XmpTag); a size of 0: the file gives the spot alone.
+struct FocusPoints {
+    struct Point {
+        float x = 0, y = 0, w = 0, h = 0;
+        bool sharp = true;  // in focus there; false: where the camera was told to, not said to have got it
+    };
+    std::vector<Point> points;
+    float aspect = 0;  // width over height of the picture they were recorded in, turned as they are: another shape is a crop of it
+};
 class CmykTable;  // cmyk.h
 
 struct Image {
@@ -181,6 +192,8 @@ struct Image {
     // A drawing with no pixels of its own (SVG): where it is transparent the window's background colour shows,
     // as a page would, not the checkerboard that stands for the transparency of a picture.
     bool alphaOnBackground = false;
+    // Where the camera focused, from its file; null: not recorded (or not read from a file).
+    std::shared_ptr<const FocusPoints> focus;
     // The ICC profile of its file (empty: none), read with it: what its colours mean on screen (colorprofile.h).
     Buffer icc;
     // A JPEG with no ICC profile: the colour space its EXIF names (a camera's: ColorSpace sRGB, or Adobe RGB as DCF

@@ -48,6 +48,8 @@ public:
     // Two items made one (call before Load): the keys of from go to the end of into's line (each once; nothing when
     // that line is not there: Load writes into's defaults), and from's line goes.
     static void Merge(const wchar_t* section, const wchar_t* from, const wchar_t* into);
+    // An item under another name (call before Load): its line goes on as into's, whatever keys it has. Nothing when into is there.
+    static void Rename(const wchar_t* section, const wchar_t* from, const wchar_t* into);
     // Adds a key at the end of an item's line once (call before Load): for a file from before the key was among the
     // item's defaults. Nothing when the line is not there (Load writes the defaults, the key with them) or has it.
     static void AddKeys(const wchar_t* section, const wchar_t* item, const wchar_t* key);

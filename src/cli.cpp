@@ -1404,6 +1404,19 @@ int wmain(int argc, wchar_t** argv)
                 printf("  %-10s%s\n", WideToUtf8(l.label).c_str(), WideToUtf8(l.value).c_str());
                 if (!l.link.empty()) printf("  %-10s%s\n", "", WideToUtf8(l.link).c_str());  // where a click on it goes
             }
+            // Where the camera focused: centre and size, 0..1 of the image as shown.
+            const MappedFile f(argv[i]);
+            if (!f.data) continue;
+            SourceMeta meta;
+            ReadSourceMeta(f.data, f.size, argv[i], meta);
+            const double t1 = NowMs();
+            const auto focus = ReadFocusPoints(f.data, f.size, argv[i], 0, meta.exif);
+            const double ms = NowMs() - t1;
+            if (focus) printf("  %-10s%zu, aspect %.3f, %.3f ms\n", "Focus", focus->points.size(), focus->aspect, ms);
+            else printf("  %-10s-, %.3f ms\n", "Focus", ms);
+            if (focus)
+                for (const FocusPoints::Point& p : focus->points)
+                    printf("  %-10s%.4f %.4f  %.4f x %.4f%s\n", "", p.x, p.y, p.w, p.h, p.sharp ? "" : "  (not said to be sharp)");
         }
         return 0;
     } else if (cmd == L"xmp" && argc >= 3) {
@@ -1522,10 +1535,12 @@ int wmain(int argc, wchar_t** argv)
             if (!wcsncmp(argv[i], L"--repeat=", 9)) repeat = std::max(1, _wtoi(argv[i] + 9));
         }
         // --crop x,y,w,h, --turn o (an EXIF orientation), --size w,h: the pixels cut, turned and resized first, as Save does
+        bool reframed = false;
         for (int i = 4; i + 1 < argc; ++i) {
             uint32_t v[4] = {};
             if (!wcscmp(argv[i], L"--crop") && swscanf(argv[i + 1], L"%u,%u,%u,%u", &v[0], &v[1], &v[2], &v[3]) == 4) img = CropImage(*img, v[0], v[1], v[2], v[3]);
             if (!wcscmp(argv[i], L"--turn")) img = OrientedImage(*img, _wtoi(argv[i + 1]));
+            reframed |= !wcscmp(argv[i], L"--crop") || !wcscmp(argv[i], L"--turn");
             if (!wcscmp(argv[i], L"--size") && swscanf(argv[i + 1], L"%u,%u", &v[0], &v[1]) == 2) img = ResizeImage(*img, v[0], v[1]);
             if (!img || !img->width || !img->height) { printf("FAIL nothing left of the image\n"); return 2; }
         }
@@ -1533,6 +1548,7 @@ int wmain(int argc, wchar_t** argv)
         double best = 1e30;
         SourceMeta meta;  // PNG / TIFF / JPEG as Save writes them: the input's ICC profile and EXIF
         ReadSourceMeta(argv[2], meta);
+        meta.reframed = reframed;
         AddExifSpaceIcc(meta, argv[2]);
         // (and its XMP, as Save writes it: a TIFF's and a JPEG XL's from meta, a PNG's and a JPEG's put in after the
         // encoding, a BMP's beside the file)

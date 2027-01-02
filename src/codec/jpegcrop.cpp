@@ -93,9 +93,10 @@ int Orientation(const uint8_t* d, size_t n)
 }
 
 // An EXIF TIFF structure of t[0, n): IFD1 (the thumbnail of the whole image) unlinked from IFD0, PixelXDimension /
-// PixelYDimension (which describe the stored image) set to w x h, and with resetOrientation the orientation set to
-// 1. Everything else stays as it was. False when t is not a TIFF structure.
-bool PatchExifTiff(uint8_t* t, size_t n, uint32_t w, uint32_t h, bool resetOrientation)
+// PixelYDimension (which describe the stored image) set to w x h, where the camera focused fitted to them (reframed: gone,
+// FitFocusPoints), and with resetOrientation the orientation set to 1. Everything else stays as it was. False when t is not
+// a TIFF structure.
+bool PatchExifTiff(uint8_t* t, size_t n, uint32_t w, uint32_t h, bool resetOrientation, bool reframed)
 {
     if (n < 8 || !((t[0] == 'I' && t[1] == 'I') || (t[0] == 'M' && t[1] == 'M'))) return false;
     const TiffView tv{t, n, t[0] == 'I'};
@@ -104,11 +105,23 @@ bool PatchExifTiff(uint8_t* t, size_t n, uint32_t w, uint32_t h, bool resetOrien
     if (ifd0 + 2 > n) return false;
     const size_t next = ifd0 + 2 + size_t(tv.R16(ifd0)) * 12;
     if (next + 4 <= n) tv.W32(next, 0);
+    int was = 1;
     if (resetOrientation)
-        if (const size_t e = tv.Find(ifd0, 0x0112); e && tv.R16(e + 2) == 3 && tv.R32(e + 4) == 1) tv.W16(e + 8, 1);
+        if (const size_t e = tv.Find(ifd0, 0x0112); e && tv.R16(e + 2) == 3 && tv.R32(e + 4) == 1) {
+            was = tv.R16(e + 8);
+            tv.W16(e + 8, 1);
+        }
     const size_t exifPtr = tv.Find(ifd0, 0x8769);
     if (!exifPtr) return true;
     const uint32_t exif = tv.R32(exifPtr + 8);
+    const auto size = [&](uint16_t tag) {
+        const size_t e = tv.Find(exif, tag);
+        return !e ? 0.0 : tv.R16(e + 2) == 3 ? double(tv.R16(e + 8)) : double(tv.R32(e + 8));
+    };
+    // (Turned a quarter, a picture stands where the camera's lay: what is read of it then is nothing.)
+    const double ow = size(0xA002), oh = size(0xA003);
+    reframed |= was >= 2 && was <= 4;
+    if (reframed || (ow > 0 && oh > 0 && was == 1 && (ow != w || oh != h))) FitFocusPoints(t, n, reframed, reframed ? 1 : w / ow, reframed ? 1 : h / oh);
     const struct { uint16_t tag; uint32_t v; } dims[] = {{0xA002, w}, {0xA003, h}};
     for (const auto& dim : dims) {
         const size_t e = tv.Find(exif, dim.tag);
@@ -120,11 +133,11 @@ bool PatchExifTiff(uint8_t* t, size_t n, uint32_t w, uint32_t h, bool resetOrien
     return true;
 }
 
-// The crop's EXIF (in its APP1 segment): see PatchExifTiff; the orientation is kept.
-void PatchExif(uint8_t* d, size_t n, uint32_t storedW, uint32_t storedH)
+// The crop's EXIF (in its APP1 segment): see PatchExifTiff; the orientation is kept. whole: all of the picture after all.
+void PatchExif(uint8_t* d, size_t n, uint32_t storedW, uint32_t storedH, bool whole)
 {
     size_t start = 0, size = 0;
-    if (FindExifTiff(d, n, start, size)) PatchExifTiff(d + start, size, storedW, storedH, false);
+    if (FindExifTiff(d, n, start, size)) PatchExifTiff(d + start, size, storedW, storedH, false, !whole);
 }
 
 // The EXIF orientation tag of a JPEG set to o. IFD0 with the tag: its value, in place. IFD0 without it: IFD0 written
@@ -666,7 +679,7 @@ int CropJpegParallel(const uint8_t* d, size_t size, uint32_t sx0, uint32_t sy0, 
     Buffer h(head.size());
     std::memcpy(h.data(), head.data(), head.size());
     DropMpf(h);
-    PatchExif(h.data(), h.size(), sx1 - sx0, sy1 - sy0);
+    PatchExif(h.data(), h.size(), sx1 - sx0, sy1 - sy0, false);  // (all of it is copied as it is, not here)
     std::string terr;
     if (tag != o && !SetJpegOrientation(h, tag, terr)) { why = terr; return 0; }
 
@@ -798,7 +811,7 @@ bool CropJpegLossless(const uint8_t* data, size_t size, uint32_t x, uint32_t y, 
     std::memcpy(out.data(), dst, dstSize);
     tj3Free(dst);
     DropMpf(out);
-    PatchExif(out.data(), out.size(), sx1 - sx0, sy1 - sy0);
+    PatchExif(out.data(), out.size(), sx1 - sx0, sy1 - sy0, kept.whole);
     return tag == o || SetJpegOrientation(out, tag, err);
 }
 
@@ -836,9 +849,9 @@ void JpegSourceMeta(const uint8_t* d, size_t n, SourceMeta& meta)
     if (FindExifTiff(d, n, start, size)) TakeExif(d + start, size, meta.exif);
 }
 
-void PatchExifForSave(Buffer& exif, uint32_t w, uint32_t h)
+void PatchExifForSave(Buffer& exif, uint32_t w, uint32_t h, bool reframed)
 {
-    if (!PatchExifTiff(exif.data(), exif.size(), w, h, true)) exif.Clear();
+    if (!PatchExifTiff(exif.data(), exif.size(), w, h, true, reframed)) exif.Clear();
 }
 
 int ExifTiffOrientation(const uint8_t* t, size_t n)

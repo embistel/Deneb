@@ -150,7 +150,7 @@ void AddJphExif(Buffer& jph, const SourceMeta& meta, uint32_t w, uint32_t h)
     if (meta.exif.empty()) return;
     Buffer exif(meta.exif.size());
     std::memcpy(exif.data(), meta.exif.data(), exif.size());
-    PatchExifForSave(exif, w, h);
+    PatchExifForSave(exif, w, h, meta.reframed);
     if (exif.empty()) return;
     const size_t was = jph.size(), box = 8 + 16 + exif.size();
     Buffer out(was + box);

@@ -1658,13 +1658,15 @@ void App::RunBatch(Batch& b)
                 }
                 if (touch) xmp.SetAdjustment(b.bake ? AdjustSet{} : set, !img->IsCmyk());
                 ImagePtr sized = img;
+                bool cut = false;
                 Encoding encoding(b);
                 if (!b.size.empty()) {
                     BatchSize size;
                     std::wstring norm, why;
                     if (!BatchSizeOf(b.size, img->width, img->height, b.fit, size, norm, why)) { err = WideToUtf8(why); break; }
                     ImagePtr part = img;
-                    if (size.cropW && size.cropH) part = CropImage(*img, size.cropX, size.cropY, size.cropW, size.cropH);
+                    cut = size.cropW && size.cropH;
+                    if (cut) part = CropImage(*img, size.cropX, size.cropY, size.cropW, size.cropH);
                     sized = nullptr;
                     if (part && b.upscaler && ImageUpscaler::Enlarges(part->width, part->height, size.width, size.height)) {
                         const wchar_t* const no = ImageUpscaler::Not(*part);
@@ -1686,6 +1688,7 @@ void App::RunBatch(Batch& b)
                 ReadSourceMeta(path, meta);
                 AddExifSpaceIcc(meta, path);
                 meta.orientation = 1;  // (the decoder turned the pixels)
+                meta.reframed = cut;
                 if (looks && look.Drawn()) meta.icc = Buffer();  // a colour map's colours are sRGB, not the file's profile's
                 if (hasXmp) xmp.DropPixelFields();
                 const std::wstring target = lanes.Claim(t, b.folder, StemOf(path) + L"." + ExtOfType(type));

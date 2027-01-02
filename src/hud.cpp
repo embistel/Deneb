@@ -2132,11 +2132,11 @@ ComPtr<ID2D1PathGeometry> Hud::Triangle(D2D1_POINT_2F a, D2D1_POINT_2F b, D2D1_P
     return path;
 }
 
-D2D1_RECT_F Hud::TagMarker(float x, float y, int number, const std::wstring& label, int state, bool faint, const D2D1_RECT_F* avoid)
+D2D1_RECT_F Hud::TagMarker(float x, float y, const std::wstring& name, const std::wstring& label, int state, bool faint, const D2D1_RECT_F* avoid, bool ofCamera)
 {
     const float s = scale_, a = faint ? 0.8f : 1.0f;
-    const D2D1_COLOR_F c = state == 2 ? D2D1::ColorF(1.0f, 0.9f, 0.3f, a) : state == 1 ? D2D1::ColorF(1, 1, 1, a) : D2D1::ColorF(1.0f, 0.66f, 0.1f, a);
-    const std::wstring text = std::to_wstring(number) + (label.empty() ? L"" : L"  " + label);
+    const D2D1_COLOR_F c = state == 2 ? D2D1::ColorF(1.0f, 0.9f, 0.3f, a) : state == 1 ? D2D1::ColorF(1, 1, 1, a) : ofCamera ? D2D1::ColorF(0.35f, 1.0f, 0.4f, a) : D2D1::ColorF(1.0f, 0.66f, 0.1f, a);
+    const std::wstring text = name + (label.empty() ? L"" : L"  " + label);
     const float vw = float(renderer_->Width());
     const float tailH = (state == 2 ? 10 : 8) * s, half = (state == 2 ? 6 : 5) * s, gap = 1 * s, space = 1 * s, edge = 3 * s;
     const D2D1_SIZE_F size = TextSize(text, uiTrim_.Get());
@@ -2161,6 +2161,21 @@ D2D1_RECT_F Hud::TagMarker(float x, float y, int number, const std::wstring& lab
     return D2D1::RectF(std::min(box.left, x - half), std::min(box.top, tip.y), std::max(box.right, x + half), std::max(box.bottom, tip.y));
 }
 
+void Hud::FocusFrame(float x0, float y0, float x1, float y1, bool sharp, int state)
+{
+    const float s = scale_, arm = std::clamp(std::min(x1 - x0, y1 - y0) * 0.3f, 4 * s, 16 * s);
+    Glowing([&] {
+        Pen(state == 2 ? D2D1::ColorF(1.0f, 0.9f, 0.3f, 1) : state == 1 ? D2D1::ColorF(1, 1, 1, 1)
+            : sharp ? D2D1::ColorF(0.35f, 1.0f, 0.4f, 0.95f) : D2D1::ColorF(1, 1, 1, 0.7f));
+        for (int i = 0; i < 4; ++i) {  // an L at each corner
+            const float x = i & 1 ? x1 : x0, y = i & 2 ? y1 : y0, dx = i & 1 ? -arm : arm, dy = i & 2 ? -arm : arm;
+            const float half = 0.75f * s * (dx < 0 ? -1.0f : 1.0f);  // the first line begins at the second's outer side
+            Line(D2D1::Point2F(x - half, y), D2D1::Point2F(x + dx, y), 1.5f * s);
+            Line(D2D1::Point2F(x, y), D2D1::Point2F(x, y + dy), 1.5f * s);
+        }
+    });
+}
+
 void Hud::TagList(const TagListView& v)
 {
     const float s = scale_;
@@ -2182,7 +2197,7 @@ void Hud::TagList(const TagListView& v)
             }
             const D2D1_COLOR_F ink = selected ? D2D1::ColorF(1.0f, 0.9f, 0.3f, 1) : D2D1::ColorF(1, 1, 1, 0.95f);
             const D2D1_COLOR_F faint(1, 1, 1, 0.55f);
-            Text(std::to_wstring(i + 1), mono_.Get(), D2D1::RectF(left, top, left + 26 * s, top + v.rowH), DWRITE_TEXT_ALIGNMENT_LEADING,
+            Text(v.names[size_t(i)], mono_.Get(), D2D1::RectF(left, top, left + 26 * s, top + v.rowH), DWRITE_TEXT_ALIGNMENT_LEADING,
                  DWRITE_PARAGRAPH_ALIGNMENT_CENTER, ink);
             const std::wstring& label = v.labels[size_t(i)];
             Text(label.empty() ? L"(no label)" : label, uiTrim_.Get(), D2D1::RectF(left + 28 * s, top, labelRight, top + v.rowH),

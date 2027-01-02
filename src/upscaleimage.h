@@ -1,5 +1,5 @@
 #pragma once
-// DenebUpscale.dll loaded, and an image enlarged with it for a file: Save resized as and Save to, from 200% up, when the
+// DenebUpscale.dll loaded, and an image enlarged with it for a file: Save as and Save to, from 150% up, when the
 // user chose it there. (What is on screen: upscaleview.cpp.)
 #include "image.h"
 #include "upscale/api.h"
@@ -26,8 +26,9 @@ class ImageUpscaler {
 public:
     ImageUpscaler(ID3D11Device* renderer, UpscaleModel model, double speed) : renderer_(renderer), model_(model), speed_(speed) {}
 
-    // Whether w x h made toW x toH is enlarged enough for it: both sides twice as long (or a rounding short of it).
-    static bool Enlarges(uint32_t w, uint32_t h, uint32_t toW, uint32_t toH) { return toW >= 1.99 * w && toH >= 1.99 * h; }
+    // Whether w x h made toW x toH is enlarged enough for it: both sides one and a half times as long (or a rounding short
+    // of it), as on screen.
+    static bool Enlarges(uint32_t w, uint32_t h, uint32_t toW, uint32_t toH) { return toW >= 1.49 * w && toH >= 1.49 * h; }
     // In a few words why not this image, for the dialogs; null when it can. (Looks through the alpha of an RGBA one.)
     static const wchar_t* Not(const Image& img);
 

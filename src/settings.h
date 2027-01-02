@@ -156,7 +156,7 @@ struct Settings {
                                           // (thumbnail-spacing)
     bool sliderHover = true;              // the pointer held at a slider's edge brings it up (slider-hover)
     bool infoHover = true;                // ... and at the edge none of the three has, the info panel (info-hover)
-    bool pointTags = true;                // point tags on the image with their tool (D) closed (View > Show point tags)
+    bool pointTags = true;                // point tags with their tool (D) closed, and where the camera focused (View > Show point tags and focus points)
     bool stretchStf = true;               // what A's auto stretch is: the STF (stretch.h), else min..max (View > Colour map)
     bool fitsAutoColor = true;            // a colour FITS picture opens with its auto colour (T: StfCurves), as a gray one
                                           // opens in the STF (fits-auto-color)
@@ -274,20 +274,20 @@ void SaveFolderSlots(const FolderSlots& slots);
 // folder into slot i (0..8), pinned or not; out of any other slot it was in.
 void PutInSlot(FolderSlots& slots, int i, const std::wstring& folder, bool pinned);
 
-// How Save resized as makes a width and a height of another aspect ratio than the image's (800,600 of a 3:2 photo):
+// How Save as makes a width and a height of another aspect ratio than the image's (800,600 of a 3:2 photo):
 // that size, of the image's middle part cut to its ratio (Crop) or of the whole image squashed (Stretch); or the
 // image inside the box, its ratio kept, one side smaller (Inside).
 enum class ResizeFit : uint32_t { Crop, Stretch, Inside };
-// What an image is enlarged with there and in Save to, from 200% up: the filter, as below that, or one of the two networks
+// What an image is enlarged with there and in Save to, from 150% up: the filter, as below that, or one of the two networks
 // (with upscaling installed only).
 enum class EnlargeWith : uint32_t { Filter, Fast, Detailed };
 
-// [Resize] in Deneb.ini: the sizes in the box of Save resized as (Ctrl+Shift+R), as typed there ("800,600", "50%"),
+// [Resize] in Deneb.ini: the sizes in the box of Save as, as typed there ("800,600", "50%"),
 // newest first, at most `history` of them (1..100, default 10). With none there yet, the presets (800,600 ...). `fit`
 // is the option last chosen (crop, stretch or inside), and `enlarge` that (filter, fast or detailed; no such line without
 // upscaling installed). Read from the file each time, as the folders.
 struct RecentSizes {
-    std::vector<std::wstring> sizes;  // newest first: the box starts with the first
+    std::vector<std::wstring> sizes;  // newest first
     uint32_t history = 10;
     ResizeFit fit = ResizeFit::Crop;
     EnlargeWith enlarge = EnlargeWith::Filter;

@@ -84,7 +84,8 @@ void TakeXmp(Image& img, const uint8_t* data, size_t size, const std::wstring& f
     img.xmpRead = true;
 }
 
-// The file's ICC profile (what its colours mean on screen, colorprofile.h): from its headers, as Save reads it.
+// The file's ICC profile (what its colours mean on screen, colorprofile.h) and where the camera focused: from its headers,
+// as Save reads them.
 void TakeIcc(Image& img, const uint8_t* data, size_t size, const std::wstring& name, uint32_t page)
 {
     SourceMeta meta;
@@ -96,6 +97,7 @@ void TakeIcc(Image& img, const uint8_t* data, size_t size, const std::wstring& n
     const bool jpeg = size >= 2 && data[0] == 0xFF && data[1] == 0xD8;
     img.exifSpace = jpeg && img.icc.empty() && !meta.exif.empty() ? ExifColorSpace(meta.exif.data(), meta.exif.size())
                                                                   : Image::ExifSpace::None;
+    img.focus = ReadFocusPoints(data, size, name, page, meta.exif);
 }
 
 void CopyIcc(Image& to, const Image& from)
@@ -103,6 +105,7 @@ void CopyIcc(Image& to, const Image& from)
     to.icc.Resize(from.icc.size());
     if (!from.icc.empty()) std::memcpy(to.icc.data(), from.icc.data(), from.icc.size());
     to.exifSpace = from.exifSpace;
+    to.focus = from.focus;
 }
 } // namespace
 
@@ -1016,6 +1019,7 @@ void Loader::Worker()
                 img->xmpSidecarLater = xmpOf.xmpSidecarLater;
                 img->icc = std::move(xmpOf.icc);
                 img->exifSpace = xmpOf.exifSpace;
+                img->focus = xmpOf.focus;
                 if ((isJ2k || img->format == "JPEG") && cpuRoute && img->decoderWhy.empty() && !IsGpuJpegDecoder(img->decoder))
                     img->decoderWhy = !gpuDecode ? "the GPU codec is off in Settings"
                                                  : Format("other programs kept the GPU busy (GPU %d%%, CPU %d%%)", load.gpu, load.cpu);

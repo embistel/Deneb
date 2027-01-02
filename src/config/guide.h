@@ -107,8 +107,8 @@ const GuideRow kGuide[] = {
     {kTopZoom, nullptr, nullptr, L"100 % and back", L"To 100 % at the pointer; again, back to the whole image.", L"Middle click"},
     {kTopZoom, L"View", L"Fit to window", nullptr, L"The whole image, as large as the window allows."},
     {kTopZoom, L"View", L"Fit to width", nullptr,
-     L"As wide as the window, and the images and pages after it too, each from its top: to read a comic book downwards. With "
-     L"continuous frames side by side, as high as the window."},
+     L"A wide image to the window's width, a high one to its height, and the images and pages after it by their own shapes. With "
+     L"continuous frames every one as wide as the window, from its top, to read on downwards; side by side, as high as the window."},
     {kTopZoom, L"View", L"Reset zoom", nullptr, L"The whole image, and never above 100 %."},
     {kTopZoom, L"View", L"Navigator", nullptr,
      L"Zoomed in past the window, the whole image small in a corner: press or drag there to go about it."},
@@ -285,10 +285,11 @@ const GuideRow kGuide[] = {
 
     {kTopTags, L"Measure", L"Point tags", L"Tag tool",
      L"While it is open: click to put a tag, drag to move it, double-click to change its label, right-click to take it off, or "
-     L"Delete for the chosen one. A click in its list goes to that tag."},
+     L"Delete for the chosen one. A click in its list goes to that tag. AF, the first, is where the camera focused: a label makes it a tag."},
     {kTopTags, L"Instance", L"Next point tag", nullptr, L"In the middle of the window, at 100 % or more."},
     {kTopTags, L"Instance", L"Previous point tag", nullptr, nullptr},
-    {kTopTags, L"View", L"Show point tags", nullptr, L"While the tag tool is closed. The tool always shows them."},
+    {kTopTags, L"View", L"Show point tags and focus points", nullptr,
+     L"While the tag tool is closed; the tool always shows them. AF and its green frames are where the camera focused, on photos that record it."},
 
     {kTopRating, L"File/Rating", L"No rating", nullptr, nullptr},
     {kTopRating, L"File/Rating", L"1 star", nullptr, L"Or click a star in the info panel; the one it has takes the rating off.", L"Click a star"},
@@ -320,10 +321,10 @@ const GuideRow kGuide[] = {
 
     {kTopSave, L"File", L"Save", nullptr, L"The crop, the turn and the colour adjustments into the open file. Asks first."},
     {kTopSave, L"File", L"Save as ...", L"Save as",
-     L"The region or the image under another name, as PNG, TIFF, JPH, JPEG, WebP, JPEG XL or BMP. A JPEG that is only cropped loses nothing."},
-    {kTopSave, L"File", L"Save resized as ...", L"Save resized as",
-     L"Type 800,600 for a width and a height, 800 for the long side, 800, or ,600 for one side, or 50% for a scale. When the shape "
-     L"changes, the dialog has crop, stretch and fit inside."},
+     L"The region or the image under another name, as PNG, TIFF, JPH, JPEG, WebP, JPEG XL or BMP, in its own size or another one. "
+     L"A JPEG that is only cropped loses nothing. Size: type 800,600 for a width and a height, 800 for the long side, 800, or ,600 for "
+     L"one side, or 50% for a scale. When the shape changes, the dialog has crop, stretch and fit inside. From 150% up the AI upscaler "
+     L"can enlarge it, where it is installed."},
     {kTopSave, L"File", L"Save to ...", L"Save to a folder",
      L"The images selected in the browse list (with the list closed too: the dialog's first line names how many), or the one on screen, "
      L"each saved to a folder as a new file: its colour edit, the one kept in its XMP or made with the list closed, into the pixels (and "

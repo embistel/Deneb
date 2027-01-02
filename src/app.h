@@ -90,7 +90,7 @@ struct ShotOptions {
     int mouse[2] = {-1, -1};               // --mouse X,Y: the cursor there (client px): the readouts of L, K and N
     bool noToolBar = false;                // --tool-bar off: as with Settings > Adjust tool icons off (panels only)
     int edges[3] = {-1, -1, -1};           // --tool-bar-edge / --file-slider / --frame-slider left|right|top|bottom: Settings > Layout
-    bool noTags = false;                   // --point-tags off: as with View > Show point tags off
+    bool noTags = false;                   // --point-tags off: as with View > Show point tags and focus points off
     bool noActivate = false;               // --no-activate: never take the keyboard focus (checks that post window messages)
     // --save-as <path>: first write the view through Save's own code path (dialog aside); the shot then shows
     // what is on screen afterwards, also when the open file itself was overwritten and read again.
@@ -98,8 +98,8 @@ struct ShotOptions {
     // --save-shot-at F: with --save-as, the save in the background as Save makes it (its thread, its bar, Esc), the
     // shot taken once it is F (0..1) of the way; the program ends when the save does.
     double saveShotAt = -1;
-    // --resize SIZE (as typed in Save resized as: 800,600  800  50% ...) and --resize-fit crop|stretch|inside: the
-    // --save-as resized so; --resize-with filter|fast|detailed: what enlarges it from 200% up. --quality N: the JPEG / WebP quality for this run (1..100).
+    // --resize SIZE (as typed in Save as: 800,600  800  50% ...) and --resize-fit crop|stretch|inside: the
+    // --save-as resized so; --resize-with filter|fast|detailed: what enlarges it from 150% up. --quality N: the JPEG / WebP quality for this run (1..100).
     std::wstring resize, resizeFit, resizeWith;
     uint32_t quality = 0;
     bool saveXmp = false;      // --save-xmp: the --save-as with the colour adjustment kept in its XMP, as Save as offers
@@ -220,7 +220,7 @@ private:
     void Refit();                // a fitted view fitted again (the window's size, an animation's frame), enlarged as it was
     void FitWhole(bool allowUpscale);  // the whole image fitted, whatever the view was
     void FitToWidth();           // View > Fit to width (W); to the height, FitsHeight
-    bool FitsHeight() const { return settings_.continuous && StripAcross(); }  // the frames joined side by side are as high as the window
+    bool FitsHeight() const;     // W fits to the height: the frames are joined side by side, or not at all and the image is higher than the window's shape
     void SetFitUpscale(bool on);
     double FitZoom() const;
     double SideZoom() const;     // ... and at which it is as wide as the window, or as high (FitsHeight)
@@ -304,7 +304,7 @@ private:
     // file (see PrepareOutput for which a .jpg is). Every file is written through a temporary one (WriteFileSafely):
     // a cancel or a failure leaves the file as it was.
     using SaveWork = std::function<bool(Progress& progress, std::string& err, std::wstring& note)>;
-    // The size an output is resampled to (Save resized as); 0 x 0: as it is. Before that, the part of the image as
+    // The size an output is resampled to (Save as's size); 0 x 0: as it is. Before that, the part of the image as
     // shown (turned) that is kept, when a size of another aspect ratio crops it (0 wide: all of it).
     struct OutputSize {
         uint32_t width = 0, height = 0;
@@ -394,11 +394,9 @@ private:
     double ClipMarkValue(double v) const;
     void Save();
     // Save as: the selection or the image, turned as shown, in the folder of the file on screen under a name asked as
-    // Rename asks it; then where a colour adjustment goes (the pixels, or the XMP), the type and its quality.
-    // resize: Save resized as's size too, under the name (the list of [Resize] in Deneb.ini, the last one used
-    // first). The image on screen stays as it is.
-    void SaveAs(bool resize = false);
-    void SaveResizedAs() { SaveAs(true); }  // Ctrl+Shift+R
+    // Rename asks it, in its own size or another one (the list of [Resize] in Deneb.ini); then where a colour adjustment
+    // goes (the pixels, or the XMP), the type and its quality. The image on screen stays as it is.
+    void SaveAs();
     // The adjustment on screen can be kept in an XMP: there is one, of the whole image (no region).
     bool AdjustInXmpPossible() const;
     // Ctrl+E: the file on screen selected in an Explorer window of its folder.
@@ -673,7 +671,7 @@ private:
     // Settings > Layout: which (0 the icon bar, 1 the file slider, 2 the frame slider) to edge e; the sliders at the pointer.
     void SetLayoutEdge(int which, Edge e);
     void SetSliderHover(bool on);
-    void SetPointTags(bool on);  // View > Show point tags
+    void SetPointTags(bool on);  // View > Show point tags and focus points
     // View > Colour map > Lock stretch (Ctrl+Shift+A): on, the window and midtones on screen are kept for the images after
     // this one.
     void SetStretchLock(bool on);
@@ -1160,7 +1158,7 @@ private:
         std::wstring folder;                // where to
         bool Leaves() const { return kind == BatchKind::Move || kind == BatchKind::Delete; }  // the files go from the list
         // SaveTo: each file saved to the folder as a new one, the original where it is: its colour edit kept in the XMP
-        // put into the pixels (and out of the XMP), made size (as Save resized as takes it; empty: as it is), and of
+        // put into the pixels (and out of the XMP), made size (as Save as takes it; empty: as it is), and of
         // type (kTypePng .., 0: its own, what Deneb cannot write as PNG).
         UINT type = 0;
         int quality = 90;
@@ -1171,7 +1169,7 @@ private:
         std::unordered_map<std::wstring, AdjustSet> edits;  // SaveTo, the list closed: the window's colour edits (path in lower case), not in the XMP yet
         std::wstring size;
         ResizeFit fit = ResizeFit::Crop;
-        std::unique_ptr<ImageUpscaler> upscaler;  // what makes them larger from 200% up; null: the filter
+        std::unique_ptr<ImageUpscaler> upscaler;  // what makes them larger from 150% up; null: the filter
         size_t upscaleLeft = 0;             // files made that large with the filter all the same (not of a kind it takes)
         bool gpuRaw = true;                 // X-Trans RAW on the GPU (Settings > GPU codec)
         bool lens = true;                   // camera RAWs' lens distortion corrected (View > Lens correction)
@@ -1685,7 +1683,22 @@ private:
     int adjustIndex_ = -1;          // region entry a press adjusts; -1: the whole image
     int curveDrag_ = -1;            // point being dragged, -1 none
     // Point tags (Tool::Tag): of the file on screen (FileXmp::tags), numbered from 1 in the order they were made.
-    int tagSel_ = -1, tagHot_ = -1;  // the tag selected (Delete removes it), the one under the pointer; -1 none
+    int tagSel_ = -1, tagHot_ = -1;  // the tag selected (Delete removes it), the one under the pointer; -1 none, kFocusTag AF
+    // AF: where the camera focused (Image::focus) as one more tag, the first of the list. The camera's record, so it neither
+    // moves nor goes; a label makes a tag of it (the file's XMP), which has its place in the list from then on.
+    static constexpr int kFocusTag = -2;
+    size_t FocusCount() const;                    // how many points of it this image has to show
+    bool FocusListed(XmpTag* at = nullptr) const;  // AF is in the list, and where it is
+    int TagOnFocus() const;                       // the tag standing there instead, -1 none
+    bool FocusSpot(XmpTag& at) const;
+    void FocusRect(const FocusPoints::Point& p, float r[4]) const;  // a point's frame (client px)
+    std::wstring FocusText() const;               // what it is: "focus point", "29 focus points", "not confirmed"
+    void LabelFocus();                            // asks for the label that makes a tag of AF
+    int TagRows() const;                          // the list: AF, then the tags
+    int TagRow(int tag) const;                    // ... a tag's row in it, -1 none
+    int TagOfRow(int row) const;
+    bool TagSpot(int tag, XmpTag& at) const;      // a tag's or AF's place, false: there is none such
+    D2D1_RECT_F focusBox_{};                      // AF's letters as last drawn
     int tagDrag_ = -1;               // the tag the left button holds (it follows the pointer); -1 none
     bool tagMoved_ = false;          // ... and it has moved
     XmpTag tagFrom_;                 // where it was (Esc puts it back)
@@ -1696,7 +1709,7 @@ private:
     bool TagToWindow(const XmpTag& t, double& x, double& y) const;    // where a tag is (client px)
     bool WindowToTag(double x, double y, double& nx, double& ny) const;  // a point of the image, normalised
     int TagAt(int x, int y) const;                // the marker under (x, y): its index, -1 none
-    // The tags are drawn: View > Show point tags, or their tool open (it shows them whatever that says).
+    // The tags are drawn: View > Show point tags and focus points, or their tool open (it shows them whatever that says).
     bool TagsShown() const;
     std::vector<D2D1_RECT_F> tagBoxes_;           // each tag's label and triangle as last drawn (empty: not on screen)
     bool TagPress(int x, int y, bool right);      // on a marker (D open): held to move, right-click removes
@@ -1709,10 +1722,11 @@ private:
     void StepTag(int dir);                        // F3 / Shift+F3: the next / previous one
     void StoreTags();                             // written to the file's XMP
     void DrawTags();
+    void DrawFocusPoints();                       // AF's frames, under the tags
     void DrawTagPanel();
     D2D1_RECT_F TagRowRect(int row) const;        // a row of the panel's list (row 0: the first shown)
-    int TagRowFirst() const;                      // the tag of the first row (the selected one stays in view)
-    int TagRowAt(int x, int y) const;             // the tag of the row under (x, y), -1 none
+    int TagRowFirst() const;                      // the first row shown (the selected one stays in view)
+    int TagRowAt(int x, int y) const;             // the row under (x, y), -1 none
     int levelsPart_ = -1;           // H: what the press took (LevelsPart), -1 none
     int levelsHot_ = -1;            // ... the handle under the pointer, -1 none
     int levelsLock_ = 0;            // ... Shift: 0 not decided yet, 1 across, 2 up
